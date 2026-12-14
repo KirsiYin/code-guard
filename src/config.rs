@@ -30,6 +30,58 @@ pub struct CodeguardConfig {
     pub naming: NamingConfig,
     #[serde(default)]
     pub complexity: ComplexityConfig,
+    #[serde(default)]
+    pub constants: ConstantsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConstantsConfig {
+    /// Defaults to `false` when omitted from legacy `.codeguard.yml` so upgrading the binary
+    /// never breaks existing projects; `codeguard init` enables it explicitly for new projects.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub check_known_literals: bool,
+    #[serde(default = "default_true")]
+    pub check_magic_literals: bool,
+    #[serde(default = "default_true")]
+    pub check_sql_literals: bool,
+    #[serde(default = "default_magic_min_occurrences")]
+    pub min_occurrences: usize,
+    #[serde(default = "default_error_severity")]
+    pub severity: crate::models::Severity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_values: Vec<String>,
+}
+
+impl Default for ConstantsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            check_known_literals: true,
+            check_magic_literals: true,
+            check_sql_literals: true,
+            min_occurrences: default_magic_min_occurrences(),
+            severity: default_error_severity(),
+            exclude_paths: Vec::new(),
+            ignore_values: Vec::new(),
+        }
+    }
+}
+
+impl ConstantsConfig {
+    pub fn enabled_default() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+}
+
+fn default_magic_min_occurrences() -> usize {
+    2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -513,6 +565,7 @@ impl CodeguardConfig {
             architecture: ArchitectureConfig::default(),
             naming,
             complexity: ComplexityConfig::enabled_default(),
+            constants: ConstantsConfig::enabled_default(),
         }
     }
 }

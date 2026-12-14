@@ -6,19 +6,44 @@
 
 ---
 
-## Bước 0 — Cài đặt tự động 1 lệnh duy nhất (dùng cho tất cả dự án)
+## Bước 0 — Cài đặt mới hoàn toàn trên máy trắng (chỉ làm 1 lần/máy)
 
-Chạy script [install.sh](./install.sh) để tự động cài Rust (nếu chưa có), build release và cài binary `codeguard` toàn cục vào `~/.cargo/bin/codeguard`:
+### 0.1. Chuẩn bị môi trường theo hệ điều hành
 
+Vì `codeguard` biên dịch 7 Tree-sitter C/Rust grammar thành 1 binary duy nhất, máy mới cần có **Git** và **C compiler**:
+
+- **macOS:**
+  ```bash
+  xcode-select --install
+  ```
+- **Ubuntu / Debian / WSL:**
+  ```bash
+  sudo apt update && sudo apt install -y build-essential git curl
+  ```
+- **Windows:** Cài **Git for Windows** và **Visual Studio Build Tools** (chọn workload *Desktop development with C++*).
+- **Nếu repo GitHub ở chế độ Private:** đăng nhập GitHub trước trên máy mới bằng `gh auth login` (HTTPS) hoặc cấu hình SSH key.
+
+### 0.2. Cài binary `codeguard` toàn cục vào `~/.cargo/bin/codeguard`
+
+Chọn **1 trong 2 cách**:
+
+**Cách A — Tự động hoàn toàn (tự cài Rust qua `rustup` nếu máy chưa có):**
 ```bash
-# Cài binary toàn cục lên máy (tự cài Rust nếu thiếu):
+git clone https://github.com/KirsiYin/code-guard.git
+cd code-guard
 bash install.sh --install-rust
-# Hoặc cài trực tiếp từ GitHub bằng Cargo:
-# cargo install --git https://github.com/KirsiYin/code-guard.git
 ```
 
-Hoặc **1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
+**Cách B — Nếu máy mới đã có sẵn Rust (`cargo`):**
+```bash
+# Cài bản mới nhất trên nhánh main:
+cargo install --git https://github.com/KirsiYin/code-guard.git --force
 
+# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.8.0):
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.8.0 --force
+```
+
+**Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
 ```bash
 # Cắm vào dự án mới (Antigravity + Git hook + Ratchet Baseline) trong 1 lệnh:
 bash install.sh --skip-build \
@@ -32,8 +57,24 @@ bash install.sh --skip-build \
   --antigravity --with-git-hook \
   --preset vi-i18n --preset rbac-routes
 ```
-
 *(Hỗ trợ thêm cờ `--cursor` và `--claude` nếu bạn muốn cài luôn config cho Cursor hoặc Claude Code.)*
+
+### 0.3. Cấu hình `PATH` & đảm bảo GUI IDE nhận lệnh `codeguard`
+
+```bash
+# Nếu mở terminal mới gõ `codeguard` báo command not found:
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc   # hoặc ~/.bashrc
+source ~/.zshrc
+
+# Xác nhận đã cài thành công:
+codeguard --version
+```
+
+> **Mẹo quan trọng cho macOS / Linux khi dùng GUI IDE (Antigravity / Cursor / VS Code):**
+> Các ứng dụng GUI thường không nạp `~/.zshrc` nên đôi khi không thấy `~/.cargo/bin` trong `PATH`. Tạo 1 symlink vào `/usr/local/bin` để mọi IDE đều chạy được config portable (không cần `--absolute-paths`):
+> ```bash
+> sudo ln -sf "$HOME/.cargo/bin/codeguard" /usr/local/bin/codeguard
+> ```
 
 ---
 
@@ -292,6 +333,34 @@ Mỗi khi bạn review code bằng mắt và bắt được 1 lỗi quy ước m
 3. **Xử lý sau khi promote:**
    - Nếu thấy regex bắt nhầm chỗ hợp lệ → mở `.codeguard/rules/promoted.yml` thêm `exclude_paths` hoặc `not_pattern` (hoặc bảo AI gọi lại `codeguard_promote_rule` với cùng `id` để ghi đè `pattern` chặt hơn).
    - Nếu repo cũ đang có sẵn vài chỗ dính nhưng chưa muốn sửa ngay → chạy `codeguard baseline` để khóa nợ cũ vào Ratchet; từ đó về sau **mọi lần AI viết mới vi phạm rule này đều bị `PostToolUse` hook chặn ngay lập tức**.
+
+---
+
+## Bước 5 — Nâng cấp phiên bản & Xử lý sự cố (Upgrade & Troubleshooting)
+
+### 5.1. Cập nhật `codeguard` lên phiên bản mới nhất
+
+```bash
+# Cách 1: Nâng cấp trực tiếp từ GitHub bằng Cargo
+cargo install --git https://github.com/KirsiYin/code-guard.git --force
+
+# Cách 2: Nếu bạn đã clone repo code-guard về máy
+cd /duong/dan/code-guard && git pull && bash install.sh
+
+# Kiểm tra version sau khi nâng:
+codeguard --version
+```
+*(Nếu đã tạo symlink `/usr/local/bin/codeguard -> ~/.cargo/bin/codeguard`, symlink tự trỏ sang bản mới mà không cần làm lại.)*
+
+### 5.2. Xử lý các lỗi hay gặp khi cài trên máy mới
+
+| Lỗi gặp phải | Nguyên nhân & Cách xử lý |
+|---|---|
+| `linker 'cc' not found` / lỗi compile `tree-sitter-*` | Thiếu C compiler. Chạy `xcode-select --install` (macOS), `sudo apt install build-essential` (Ubuntu/Debian), hoặc cài Visual Studio C++ Build Tools (Windows). |
+| Terminal chạy được `codeguard`, nhưng **Antigravity / Cursor** báo không tìm thấy lệnh | GUI IDE không load `~/.zshrc`. Chạy `sudo ln -sf "$HOME/.cargo/bin/codeguard" /usr/local/bin/codeguard` (hoặc chạy `codeguard init --antigravity --absolute-paths` cho máy local). |
+| `Repository not found` khi `git clone` / `cargo install` | Repo đang Private hoặc SSH đang dùng sai tài khoản GitHub. Chạy `gh auth login` (chọn HTTPS) hoặc kiểm tra `ssh -T git@github.com`. |
+| AI không sửa được `.codeguard.yml` / `.codeguard/rules/*.yml` | Đúng thiết kế bảo vệ (`protected_paths` trong `PreToolUse`). Bạn tự sửa tay hoặc duyệt cho phép, hoặc dùng MCP `codeguard_promote_rule` để thêm rule vào `promoted.yml`. |
+| Sau khi bật thêm rule mới (`complexity`, `templates`, `naming`) bị `Stop` hook chặn hàng loạt file cũ | Chạy `codeguard baseline` 1 lần để khóa nợ cũ vào `.codeguard/baseline.json`; từ đó chỉ chặn lỗi **mới phát sinh**. |
 
 ---
 

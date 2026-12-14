@@ -1,6 +1,7 @@
 use crate::ast::{analyze_file_complexity, extract_outline, find_ast_references_in_file, read_symbol_slice};
 use crate::baseline::{apply_ratchet, git_changed_files, load_baseline};
 use crate::config::{is_source_file, lang_from_path, CodeguardConfig, RuleDefinition, RulePack};
+use crate::constants::{check_file_constants, ConstantIndex};
 use crate::models::{Category, Severity};
 use crate::report::{format_compact_llm_json, format_human_markdown, run_audit, AuditOptions};
 use crate::reuse::SymbolIndex;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 struct ServeCache {
     files: Vec<ScannedFile>,
     sym_index: Option<SymbolIndex>,
+    const_index: Option<ConstantIndex>,
     last_refresh: Option<Instant>,
     last_git_sig: String,
 }
@@ -28,6 +30,7 @@ impl ServeCache {
         Self {
             files: Vec::new(),
             sym_index: None,
+            const_index: None,
             last_refresh: None,
             last_git_sig: String::new(),
         }
@@ -68,8 +71,10 @@ impl ServeCache {
 
         let files = collect_all_files(root, cfg);
         let idx = SymbolIndex::build(&files);
+        let cidx = ConstantIndex::build(&files, &cfg.constants);
         self.files = files;
         self.sym_index = Some(idx);
+        self.const_index = Some(cidx);
         self.last_git_sig = sig;
         self.last_refresh = Some(Instant::now());
     }
@@ -77,6 +82,7 @@ impl ServeCache {
     fn invalidate(&mut self) {
         self.last_refresh = None;
         self.sym_index = None;
+        self.const_index = None;
     }
 }
 
@@ -672,10 +678,10 @@ fn dispatch_tool(
                 }
             }
 
-            // 4. Auto-suggested reusable symbols related to target file stem
+            // 4. Auto-suggested reusable symbols & nearby constant classes related to target file
             let mut related_symbols: Vec<Value> = Vec::new();
+            cache.ensure_fresh(root, &cfg);
             if let Some(kw) = extract_target_keyword(&rel_target) {
-                cache.ensure_fresh(root, &cfg);
                 if let Some(idx) = cache.sym_index.as_ref() {
                     let ws_name = ws.map(|w| w.name.as_str());
                     for s in idx.search(&kw, None, ws_name, 8) {
@@ -690,6 +696,10 @@ fn dispatch_tool(
                     }
                 }
             }
+            let nearby_constants: Vec<Value> = match (ws, cache.const_index.as_ref()) {
+                (Some(w), Some(cidx)) => cidx.nearby_constant_groups(&w.name, &rel_target, 8),
+                _ => Vec::new(),
+            };
 
             let out = json!({
                 "mode": cfg.mode,
@@ -702,6 +712,9 @@ fn dispatch_tool(
                     "symbol_rules": naming_symbol_rules
                 },
                 "complexity_limits": cfg.complexity,
+                "constants_policy": cfg.constants,
+                "indexed_constants_count": cache.const_index.as_ref().map(|c| c.total_defs).unwrap_or(0),
+                "nearby_constant_classes": nearby_constants,
                 "related_reusable_symbols": related_symbols,
                 "active_rules": relevant_rules,
                 "golden_examples": golden_previews,
@@ -757,6 +770,12 @@ fn dispatch_tool(
                 &scanned,
                 &cfg.complexity,
             ));
+            if cfg.constants.enabled {
+                cache.ensure_fresh(root, &cfg);
+                if let Some(cidx) = cache.const_index.as_ref() {
+                    issues.extend(check_file_constants(&scanned, cidx, &cfg.constants));
+                }
+            }
             let baseline = load_baseline(&root.join(&cfg.baseline));
             let passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
 

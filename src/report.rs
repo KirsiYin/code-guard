@@ -47,14 +47,29 @@ pub fn run_audit(root: &Path, cfg: &CodeguardConfig, opts: &AuditOptions) -> Res
 
     let mut issues = scan_files(&target_files, &rules);
 
-    // Tree-sitter AST multi-language hardcoded fallback array / catch-mock + Complexity Ratchet
+    // Tree-sitter AST multi-language hardcoded fallback array / catch-mock + Complexity Ratchet + Constants Engine
     {
         use rayon::prelude::*;
+        let const_index = if cfg.constants.enabled && cfg.constants.check_known_literals {
+            Some(crate::constants::ConstantIndex::build(&all_files, &cfg.constants))
+        } else {
+            None
+        };
+        let empty_const_idx = crate::constants::ConstantIndex::default();
+        let active_const_idx = const_index.as_ref().unwrap_or(&empty_const_idx);
+
         let ast_issues: Vec<Issue> = target_files
             .par_iter()
             .flat_map(|f| {
                 let mut v = crate::ast::detect_hardcoded_fallbacks(f);
                 v.extend(crate::ast::check_file_complexity_issues(f, &cfg.complexity));
+                if cfg.constants.enabled {
+                    v.extend(crate::constants::check_file_constants(
+                        f,
+                        active_const_idx,
+                        &cfg.constants,
+                    ));
+                }
                 v
             })
             .collect();

@@ -332,12 +332,25 @@ fn handle_post_edit(
     ));
     issues.extend(crate::naming::check_file_naming(&scanned, &cfg.naming));
 
-    // Also run ultra-fast single-file Tree-sitter AST checks (hardcoded fallbacks + complexity ratchet + unused imports!)
+    // Also run ultra-fast single-file Tree-sitter AST checks (hardcoded fallbacks + complexity ratchet + constants + unused imports!)
     issues.extend(crate::ast::detect_hardcoded_fallbacks(&scanned));
     issues.extend(crate::ast::check_file_complexity_issues(
         &scanned,
         &cfg.complexity,
     ));
+    if cfg.constants.enabled {
+        let cidx = if cfg.constants.check_known_literals {
+            let ws_files = crate::scanner::collect_workspace_files(root, ws);
+            crate::constants::ConstantIndex::build(&ws_files, &cfg.constants)
+        } else {
+            crate::constants::ConstantIndex::default()
+        };
+        issues.extend(crate::constants::check_file_constants(
+            &scanned,
+            &cidx,
+            &cfg.constants,
+        ));
+    }
     let ast_info = analyze_file_ast(&scanned);
     for imp in &ast_info.imports {
         let count = ast_info.ident_counts.get(&imp.name).copied().unwrap_or(0);

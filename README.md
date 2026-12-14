@@ -10,14 +10,23 @@ Single-binary, plug-and-play **MCP Server + Hook CLI** written in Rust for multi
 
 ## Build & Install
 
+Prerequisites: `git` and a C compiler (`xcode-select --install` on macOS, `build-essential` on Ubuntu/Debian, or Visual Studio C++ Build Tools on Windows).
+
 ```bash
 # 1-command global install (auto-installs Rust if needed)
+git clone https://github.com/KirsiYin/code-guard.git
+cd code-guard
 bash install.sh --install-rust
 
-# Or install directly via Cargo (local or GitHub URL)
+# Or install/upgrade directly via Cargo (local or GitHub URL)
 cargo install --path .
-# cargo install --git https://github.com/KirsiYin/code-guard.git
+# cargo install --git https://github.com/KirsiYin/code-guard.git --force
+
+# macOS/Linux GUI IDE tip (if Antigravity/Cursor doesn't inherit ~/.cargo/bin in PATH):
+# sudo ln -sf "$HOME/.cargo/bin/codeguard" /usr/local/bin/codeguard
 ```
+
+> 📖 **Full step-by-step fresh-machine install, project onboarding, AI prompt template & troubleshooting:** see [ONBOARDING_GUIDE.md](./ONBOARDING_GUIDE.md).
 
 ## Quick Start on Any Repo
 

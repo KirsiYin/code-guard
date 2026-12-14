@@ -2,6 +2,7 @@ mod adapters;
 mod ast;
 mod baseline;
 mod config;
+mod constants;
 mod deadcode;
 mod duplicate;
 mod hooks;
@@ -156,6 +157,21 @@ enum Commands {
         /// Minimum Cyclomatic Complexity to show
         #[arg(long, default_value_t = 10)]
         min_cc: usize,
+        /// Output format: md | json
+        #[arg(long, default_value = "md")]
+        format: String,
+    },
+    /// Audit hardcoded domain literals (matching existing constants or repeated magic strings)
+    Constants {
+        /// Optional file or subpath filter
+        #[arg(long)]
+        path: Option<String>,
+        /// Optional workspace filter
+        #[arg(long)]
+        workspace: Option<String>,
+        /// Max issues to display
+        #[arg(long, default_value_t = 50)]
+        top: usize,
         /// Output format: md | json
         #[arg(long, default_value = "md")]
         format: String,
@@ -477,6 +493,76 @@ fn run() -> Result<ExitCode> {
                     );
                     for s in &f.suggestions {
                         println!("  - {}", s);
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Constants {
+            path,
+            workspace,
+            top,
+            format,
+        } => {
+            use rayon::prelude::*;
+            let start = std::time::Instant::now();
+            let cfg = config::CodeguardConfig::load_or_detect(&root)?;
+            let mut const_cfg = cfg.constants.clone();
+            const_cfg.enabled = true;
+
+            let all_files = scanner::collect_all_files(&root, &cfg);
+            let idx = constants::ConstantIndex::build(&all_files, &const_cfg);
+            let target_files: Vec<_> = all_files
+                .iter()
+                .filter(|f| {
+                    if let Some(ref w) = workspace {
+                        if !w.is_empty() && w != "all" && !f.workspace.eq_ignore_ascii_case(w) {
+                            return false;
+                        }
+                    }
+                    if let Some(ref p) = path {
+                        if !p.is_empty() && !f.rel_path.contains(p.as_str()) {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect();
+
+            let mut issues: Vec<_> = target_files
+                .par_iter()
+                .flat_map(|f| constants::check_file_constants(f, &idx, &const_cfg))
+                .collect();
+            issues.sort_by(|a, b| a.rule_id.cmp(&b.rule_id).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
+
+            let known_cnt = issues.iter().filter(|i| i.rule_id == "ast.known-constant-literal").count();
+            let magic_cnt = issues.iter().filter(|i| i.rule_id == "ast.magic-domain-literal").count();
+
+            if format == "json" {
+                let shown: Vec<_> = issues.into_iter().take(top).collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "duration_ms": start.elapsed().as_millis(),
+                        "indexed_constants": idx.total_defs,
+                        "total_issues": known_cnt + magic_cnt,
+                        "known_constant_literals": known_cnt,
+                        "magic_domain_literals": magic_cnt,
+                        "issues": shown
+                    }))?
+                );
+            } else {
+                println!(
+                    "# CodeGuard Constants & Magic Literals ({} ms | indexed {} constants | known: {}, magic: {})\n",
+                    start.elapsed().as_millis(),
+                    idx.total_defs,
+                    known_cnt,
+                    magic_cnt
+                );
+                for i in issues.iter().take(top) {
+                    println!("- `[{}]` `{}:{}` — {}", i.rule_id, i.file, i.line, i.message);
+                    if let Some(ref h) = i.reuse_hint {
+                        println!("  - Hint: {}", h);
                     }
                 }
             }
