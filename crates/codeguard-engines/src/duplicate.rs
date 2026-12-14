@@ -1,6 +1,6 @@
-use crate::config::DuplicateConfig;
-use crate::models::{Category, DuplicateGroup, DuplicateLocation, Issue, Severity};
-use crate::scanner::{build_globset, fingerprint, truncate_str, ScannedFile};
+use codeguard_domain::config::DuplicateConfig;
+use codeguard_domain::models::{Category, DuplicateGroup, DuplicateLocation, Issue, ScannedFile, Severity};
+use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -24,10 +24,23 @@ pub fn detect_duplicates(
 
     let min_lines = cfg.min_lines.max(5);
     let min_tokens = cfg.min_tokens.max(15);
+    let target_files = filter_duplicate_targets(files, &cfg.exclude_paths);
 
-    // Filter out tests, migrations, locale/seed data files, and configured exclude_paths
-    let exclude_set = build_globset(&cfg.exclude_paths);
-    let target_files: Vec<&ScannedFile> = files
+    let hits: Vec<WindowHit> = target_files
+        .par_iter()
+        .flat_map(|f| extract_windows(f, min_lines, min_tokens))
+        .collect();
+
+    let raw_groups = group_duplicate_windows(hits);
+    build_duplicate_reports(raw_groups, min_lines)
+}
+
+fn filter_duplicate_targets<'a>(
+    files: &'a [ScannedFile],
+    exclude_paths: &[String],
+) -> Vec<&'a ScannedFile> {
+    let exclude_set = build_globset(exclude_paths);
+    files
         .iter()
         .filter(|f| {
             let p = f.rel_path.to_lowercase();
@@ -35,74 +48,65 @@ pub fn detect_duplicates(
                 || p.contains(".test.")
                 || p.contains("/__tests__/")
                 || p.contains("/tests/")
+                || p.starts_with("tests/")
                 || p.contains("/locales/")
                 || p.contains("/migrations/")
                 || p.contains(".stories.")
             {
                 return false;
             }
-            if let Some(ref exc) = exclude_set {
-                if exc.is_match(&f.rel_path) {
-                    return false;
-                }
-            }
-            true
+            !exclude_set
+                .as_ref()
+                .map(|exc| exc.is_match(&f.rel_path))
+                .unwrap_or(false)
         })
-        .collect();
+        .collect()
+}
 
-    let hits: Vec<WindowHit> = target_files
-        .par_iter()
-        .flat_map(|f| extract_windows(f, min_lines, min_tokens))
-        .collect();
-
+fn group_duplicate_windows(hits: Vec<WindowHit>) -> Vec<(String, Vec<WindowHit>)> {
     let mut grouped: HashMap<String, Vec<WindowHit>> = HashMap::new();
     for h in hits {
         grouped.entry(h.hash.clone()).or_default().push(h);
     }
-
-    // Deduplicate overlapping windows by tracking covered (file, start_line)
     let mut raw_groups: Vec<(String, Vec<WindowHit>)> = grouped
         .into_iter()
         .filter(|(_, list)| {
             let unique_files: HashSet<&str> = list.iter().map(|h| h.file.as_str()).collect();
-            // Trigger if duplicated across >= 2 files, OR >= 2 non-overlapping regions in same file
             unique_files.len() >= 2
                 || (list.len() >= 2
-                    && list.last().unwrap().start_line
-                        > list.first().unwrap().end_line + 2)
+                    && list.last().unwrap().start_line > list.first().unwrap().end_line + 2)
         })
         .collect();
-
     raw_groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    raw_groups
+}
 
+fn build_duplicate_reports(
+    raw_groups: Vec<(String, Vec<WindowHit>)>,
+    min_lines: usize,
+) -> (Vec<DuplicateGroup>, Vec<Issue>) {
     let mut groups = Vec::new();
     let mut issues = Vec::new();
     let mut seen_ranges: HashSet<(String, usize)> = HashSet::new();
+    let bucket_div = (min_lines / 2).max(1);
 
     for (hash, mut list) in raw_groups {
         list.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start_line.cmp(&b.start_line)));
-
-        // Skip if all locations are immediately adjacent to an already reported duplicate window
-        let fresh_locations: Vec<&WindowHit> = list
+        let fresh: Vec<&WindowHit> = list
             .iter()
-            .filter(|h| {
-                let bucket = h.start_line / (min_lines / 2).max(1);
-                !seen_ranges.contains(&(h.file.clone(), bucket))
-            })
+            .filter(|h| !seen_ranges.contains(&(h.file.clone(), h.start_line / bucket_div)))
             .collect();
-
-        if fresh_locations.len() < 2 {
+        if fresh.len() < 2 {
             continue;
         }
-
-        for h in &fresh_locations {
-            let bucket = h.start_line / (min_lines / 2).max(1);
+        for h in &fresh {
+            let bucket = h.start_line / bucket_div;
             seen_ranges.insert((h.file.clone(), bucket));
             seen_ranges.insert((h.file.clone(), bucket + 1));
         }
 
-        let preview = fresh_locations[0].preview.clone();
-        let locations: Vec<DuplicateLocation> = fresh_locations
+        let preview = fresh[0].preview.clone();
+        let locations: Vec<DuplicateLocation> = fresh
             .iter()
             .map(|h| DuplicateLocation {
                 file: h.file.clone(),
@@ -110,15 +114,13 @@ pub fn detect_duplicates(
                 end_line: h.end_line,
             })
             .collect();
-
         let other_files: Vec<String> = locations
             .iter()
             .skip(1)
             .take(3)
             .map(|l| format!("{}:{}", l.file, l.start_line))
             .collect();
-
-        let primary = fresh_locations[0];
+        let primary = fresh[0];
         let fp = fingerprint("builtin.duplicate-block", &primary.file, &hash);
 
         issues.push(Issue {
@@ -135,7 +137,9 @@ pub fn detect_duplicates(
                 other_files.join(", ")
             ),
             snippet: Some(preview.clone()),
-            reuse_hint: Some("Extract shared helper/composable/service instead of duplicating code.".into()),
+            reuse_hint: Some(
+                "Extract shared helper/composable/service instead of duplicating code.".into(),
+            ),
             fingerprint: fp,
             in_baseline: false,
         });

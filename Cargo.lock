@@ -144,18 +144,51 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "codeguard"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "clap",
- "globset",
- "hex",
- "ignore",
+ "codeguard-app",
+ "codeguard-domain",
+ "serde_json",
+]
+
+[[package]]
+name = "codeguard-app"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "codeguard-domain",
+ "codeguard-engines",
+ "codeguard-infra",
  "rayon",
  "regex",
  "serde",
  "serde_json",
  "serde_yaml",
+]
+
+[[package]]
+name = "codeguard-domain"
+version = "0.9.0"
+dependencies = [
+ "globset",
+ "hex",
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "codeguard-engines"
+version = "0.9.0"
+dependencies = [
+ "codeguard-domain",
+ "globset",
+ "hex",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
  "sha2",
  "tree-sitter",
  "tree-sitter-c-sharp",
@@ -165,6 +198,19 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "codeguard-infra"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "codeguard-domain",
+ "ignore",
+ "rayon",
+ "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]

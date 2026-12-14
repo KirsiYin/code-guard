@@ -1,22 +1,12 @@
-use crate::ast::language_for_file;
-use crate::config::ConstantsConfig;
-use crate::models::{Category, Issue};
-use crate::scanner::{build_globset, fingerprint, truncate_str, ScannedFile};
+use crate::parser::{extract_vue_script_blocks, language_for_file};
+use codeguard_domain::config::ConstantsConfig;
+use codeguard_domain::models::{Category, ConstantDef, Issue, ScannedFile};
+use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::{Language, Node, Parser};
-
-#[derive(Debug, Clone)]
-pub struct ConstantDef {
-    pub workspace: String,
-    pub qualified_name: String,
-    pub value: String,
-    pub file: String,
-    pub dir: String,
-    pub line: usize,
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct ConstantIndex {
@@ -152,34 +142,36 @@ pub fn check_file_constants(
     }
 
     let ignored: HashSet<String> = cfg.ignore_values.iter().map(|s| s.to_uppercase()).collect();
-    let mut hits = Vec::new();
+    let hits = collect_file_literal_hits(file, cfg.check_sql_literals, &ignored);
+    if hits.is_empty() {
+        return Vec::new();
+    }
 
+    let file_lines: Vec<&str> = file.content.lines().collect();
+    let (mut issues, unknown_occurrences) =
+        evaluate_known_constant_hits(file, &file_lines, index, cfg, hits);
+    append_magic_literal_issues(file, &file_lines, cfg, unknown_occurrences, &mut issues);
+    issues
+}
+
+fn collect_file_literal_hits(
+    file: &ScannedFile,
+    check_sql: bool,
+    ignored: &HashSet<String>,
+) -> Vec<LiteralHit> {
+    let mut hits = Vec::new();
     if file.lang == "vue" {
-        let lines: Vec<&str> = file.content.lines().collect();
-        let mut i = 0;
-        while i < lines.len() {
-            let t = lines[i].trim();
-            if t.starts_with("<script") && !t.contains("</script>") {
-                let start_line = i + 1;
-                let mut j = start_line;
-                while j < lines.len() && !lines[j].trim().starts_with("</script>") {
-                    j += 1;
-                }
-                let script_src = lines[start_line..j].join("\n");
-                let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-                collect_literal_hits_in_source(
-                    &script_src,
-                    start_line,
-                    lang,
-                    "ts",
-                    cfg.check_sql_literals,
-                    &ignored,
-                    &mut hits,
-                );
-                i = j + 1;
-            } else {
-                i += 1;
-            }
+        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
+            collect_literal_hits_in_source(
+                &script_src,
+                start_line,
+                lang.clone(),
+                "ts",
+                check_sql,
+                ignored,
+                &mut hits,
+            );
         }
     } else if let Some(language) = language_for_file(&file.rel_path, file.lang) {
         collect_literal_hits_in_source(
@@ -187,17 +179,21 @@ pub fn check_file_constants(
             0,
             language,
             file.lang,
-            cfg.check_sql_literals,
-            &ignored,
+            check_sql,
+            ignored,
             &mut hits,
         );
     }
+    hits
+}
 
-    if hits.is_empty() {
-        return Vec::new();
-    }
-
-    let file_lines: Vec<&str> = file.content.lines().collect();
+fn evaluate_known_constant_hits(
+    file: &ScannedFile,
+    file_lines: &[&str],
+    index: &ConstantIndex,
+    cfg: &ConstantsConfig,
+    hits: Vec<LiteralHit>,
+) -> (Vec<Issue>, HashMap<String, Vec<LiteralHit>>) {
     let file_dir = parent_dir(&file.rel_path);
     let mut issues = Vec::new();
     let mut seen_known: HashSet<(usize, String)> = HashSet::new();
@@ -205,68 +201,27 @@ pub fn check_file_constants(
 
     for hit in hits {
         if let Some(defs) = index.lookup(&file.workspace, &hit.value) {
-            // Never flag a file for constants it defines itself
-            let external_defs: Vec<&ConstantDef> = defs
-                .iter()
-                .filter(|d| d.file != file.rel_path)
-                .collect();
+            let external_defs: Vec<&ConstantDef> =
+                defs.iter().filter(|d| d.file != file.rel_path).collect();
             if external_defs.is_empty() {
                 continue;
             }
-
-            // Rank definitions in the same directory/module first
             let same_module: Vec<&ConstantDef> = external_defs
                 .iter()
                 .copied()
                 .filter(|d| d.dir == file_dir || (!d.dir.is_empty() && file_dir.starts_with(&d.dir)))
                 .collect();
-
-            // For short 2-char values in loose call/array positions, require same-module constant match
-            if hit.context == HitContext::LooseArg && hit.value.len() <= 2 && same_module.is_empty() {
+            if hit.context == HitContext::LooseArg && hit.value.len() <= 2 && same_module.is_empty()
+            {
                 continue;
             }
-
             if cfg.check_known_literals && seen_known.insert((hit.line, hit.value.clone())) {
                 let ranked = if !same_module.is_empty() {
                     &same_module
                 } else {
                     &external_defs
                 };
-                let candidates: Vec<String> = ranked
-                    .iter()
-                    .take(3)
-                    .map(|d| d.qualified_name.clone())
-                    .collect();
-                let primary = ranked[0];
-                let snip = file_lines
-                    .get(hit.line.saturating_sub(1))
-                    .map(|l| truncate_str(l.trim(), 120))
-                    .unwrap_or_else(|| hit.value.clone());
-
-                let rule_id = "ast.known-constant-literal";
-                let fp = fingerprint(rule_id, &file.rel_path, &format!("{}|{}", hit.value, snip));
-                issues.push(Issue {
-                    id: format!("{}:{}:{}", rule_id, file.rel_path, hit.line),
-                    rule_id: rule_id.into(),
-                    category: Category::Hardcode,
-                    severity: cfg.severity,
-                    workspace: file.workspace.clone(),
-                    file: file.rel_path.clone(),
-                    line: hit.line,
-                    message: format!(
-                        "Hardcoded literal \"{}\" matches existing constant `{}` ({}).",
-                        hit.value,
-                        candidates.join(" / "),
-                        primary.file
-                    ),
-                    snippet: Some(snip),
-                    reuse_hint: Some(format!(
-                        "Replace literal \"{}\" with `{}` (defined at {}:{}).",
-                        hit.value, primary.qualified_name, primary.file, primary.line
-                    )),
-                    fingerprint: fp,
-                    in_baseline: false,
-                });
+                issues.push(build_known_constant_issue(file, file_lines, cfg, &hit, ranked));
             }
         } else if cfg.check_magic_literals && hit.context != HitContext::LooseArg {
             unknown_occurrences
@@ -276,7 +231,59 @@ pub fn check_file_constants(
         }
     }
 
-    // Rule 2: Unknown magic domain literals (repeated >= min_occurrences OR used in switch/case)
+    (issues, unknown_occurrences)
+}
+
+fn build_known_constant_issue(
+    file: &ScannedFile,
+    file_lines: &[&str],
+    cfg: &ConstantsConfig,
+    hit: &LiteralHit,
+    ranked: &[&ConstantDef],
+) -> Issue {
+    let candidates: Vec<String> = ranked
+        .iter()
+        .take(3)
+        .map(|d| d.qualified_name.clone())
+        .collect();
+    let primary = ranked[0];
+    let snip = file_lines
+        .get(hit.line.saturating_sub(1))
+        .map(|l| truncate_str(l.trim(), 120))
+        .unwrap_or_else(|| hit.value.clone());
+    let rule_id = "ast.known-constant-literal";
+    let fp = fingerprint(rule_id, &file.rel_path, &format!("{}|{}", hit.value, snip));
+    Issue {
+        id: format!("{}:{}:{}", rule_id, file.rel_path, hit.line),
+        rule_id: rule_id.into(),
+        category: Category::Hardcode,
+        severity: cfg.severity,
+        workspace: file.workspace.clone(),
+        file: file.rel_path.clone(),
+        line: hit.line,
+        message: format!(
+            "Hardcoded literal \"{}\" matches existing constant `{}` ({}).",
+            hit.value,
+            candidates.join(" / "),
+            primary.file
+        ),
+        snippet: Some(snip),
+        reuse_hint: Some(format!(
+            "Replace literal \"{}\" with `{}` (defined at {}:{}).",
+            hit.value, primary.qualified_name, primary.file, primary.line
+        )),
+        fingerprint: fp,
+        in_baseline: false,
+    }
+}
+
+fn append_magic_literal_issues(
+    file: &ScannedFile,
+    file_lines: &[&str],
+    cfg: &ConstantsConfig,
+    unknown_occurrences: HashMap<String, Vec<LiteralHit>>,
+    issues: &mut Vec<Issue>,
+) {
     let min_occ = cfg.min_occurrences.max(1);
     let mut unknown_keys: Vec<String> = unknown_occurrences.keys().cloned().collect();
     unknown_keys.sort();
@@ -284,11 +291,9 @@ pub fn check_file_constants(
     for val in unknown_keys {
         let occs = &unknown_occurrences[&val];
         let has_switch = occs.iter().any(|h| h.context == HitContext::SwitchBranch);
-        // Require >= min_occ occurrences, or switch branch with length >= 3 (avoids 2-char switch noise)
         if occs.len() < min_occ && !(has_switch && val.len() >= 3) {
             continue;
         }
-        // Deduplicate per line
         let mut seen_lines = HashSet::new();
         for hit in occs {
             if !seen_lines.insert(hit.line) {
@@ -323,8 +328,6 @@ pub fn check_file_constants(
             });
         }
     }
-
-    issues
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,55 +478,62 @@ fn is_string_node(kind: &str) -> bool {
     )
 }
 
-fn classify_code_literal_context(node: Node, src: &[u8], lang: &str) -> Option<HitContext> {
+fn classify_call_context(cur: Node, src: &[u8]) -> Option<HitContext> {
+    const IGNORED_CALLS: &[&str] = &[
+        "log",
+        "format",
+        "getproperty",
+        "trygetproperty",
+        "header",
+        "claim",
+    ];
+    let head = first_line(node_text(cur, src)).to_lowercase();
+    if IGNORED_CALLS.iter().any(|p| head.contains(p)) {
+        return None;
+    }
+    if head.contains("equals(") {
+        Some(HitContext::Comparison)
+    } else {
+        Some(HitContext::LooseArg)
+    }
+}
+
+fn classify_code_literal_context(node: Node, src: &[u8], _lang: &str) -> Option<HitContext> {
     let mut cur = node.parent()?;
 
-    // Unwrap trivial expression wrappers (e.g. constant_pattern, argument, expression_statement)
     for _ in 0..4 {
-        let k = cur.kind();
-        match k {
-            // Skip logging / formatting calls immediately
+        match cur.kind() {
             "invocation_expression" | "call_expression" | "call" => {
-                let head = first_line(node_text(cur, src)).to_lowercase();
-                if head.contains("log")
-                    || head.contains("format")
-                    || head.contains("getproperty")
-                    || head.contains("trygetproperty")
-                    || head.contains("header")
-                    || head.contains("claim")
-                {
-                    return None;
-                }
-                if head.contains(".equals(") || head.contains("equals(") {
-                    return Some(HitContext::Comparison);
-                }
-                return Some(HitContext::LooseArg);
+                return classify_call_context(cur, src);
             }
-            // Binary equality / inequality comparison
             "binary_expression" | "comparison_operator" => {
                 let txt = node_text(cur, src);
-                if txt.contains("==") || txt.contains("!=") {
-                    return Some(HitContext::Comparison);
-                }
-                return None;
+                return if txt.contains("==") || txt.contains("!=") {
+                    Some(HitContext::Comparison)
+                } else {
+                    None
+                };
             }
-            // Pattern matching (`is "ACTIVE"`, `is not "CANCELLED"`)
             "is_pattern_expression" | "or_pattern" | "negated_pattern" | "constant_pattern" => {
                 if let Some(p) = cur.parent() {
                     if matches!(
                         p.kind(),
-                        "switch_expression_arm" | "case_pattern_switch_label" | "case_switch_label"
+                        "switch_expression_arm"
+                            | "case_pattern_switch_label"
+                            | "case_switch_label"
                     ) {
                         return Some(HitContext::SwitchBranch);
                     }
-                    if p.kind() == "is_pattern_expression" || p.kind() == "negated_pattern" || p.kind() == "or_pattern" {
+                    if matches!(
+                        p.kind(),
+                        "is_pattern_expression" | "negated_pattern" | "or_pattern"
+                    ) {
                         cur = p;
                         continue;
                     }
                 }
                 return Some(HitContext::Comparison);
             }
-            // Switch / match arms across languages
             "case_switch_label"
             | "case_pattern_switch_label"
             | "switch_expression_arm"
@@ -531,23 +541,15 @@ fn classify_code_literal_context(node: Node, src: &[u8], lang: &str) -> Option<H
             | "case_clause"
             | "expression_case"
             | "match_arm"
-            | "match_conditional_expression" => {
-                // Only match if literal is on the pattern side (not necessarily result, though result is handled below)
-                return Some(HitContext::SwitchBranch);
-            }
-            // Ternary / conditional expression (`? "PARTIAL" : "WAITING"`, `? ws : "ALL"`)
-            "conditional_expression" | "ternary_expression" => {
-                return Some(HitContext::Comparison);
-            }
-            // Collection / array literals (`["NEW", "OUT", "IN"]`)
-            "collection_expression" | "array" | "list" | "initializer_expression" => {
-                return Some(HitContext::LooseArg);
-            }
-            // Object / constructor arguments (`new InvEmptySlipBody("IN", ...)`)
-            "object_creation_expression" | "implicit_object_creation_expression" | "new_expression" => {
-                return Some(HitContext::LooseArg);
-            }
-            // Wrapper nodes — walk up one more level
+            | "match_conditional_expression" => return Some(HitContext::SwitchBranch),
+            "conditional_expression" | "ternary_expression" => return Some(HitContext::Comparison),
+            "collection_expression"
+            | "array"
+            | "list"
+            | "initializer_expression"
+            | "object_creation_expression"
+            | "implicit_object_creation_expression"
+            | "new_expression" => return Some(HitContext::LooseArg),
             "argument"
             | "argument_list"
             | "arguments"
@@ -555,13 +557,6 @@ fn classify_code_literal_context(node: Node, src: &[u8], lang: &str) -> Option<H
             | "expression_list"
             | "pattern" => {
                 cur = cur.parent()?;
-            }
-            // Skip property/key-value assignments like `["key"] = "val"` or `name = "VAL"` unless known
-            "assignment_expression" | "pair" | "variable_declarator" => {
-                if lang == "cs" && k == "variable_declarator" {
-                    return None;
-                }
-                return None;
             }
             _ => return None,
         }
@@ -783,38 +778,39 @@ fn should_skip_constant_def_file(rel_path: &str, extra_excl: Option<&globset::Gl
 }
 
 fn should_skip_checked_file(rel_path: &str, extra_excl: Option<&globset::GlobSet>) -> bool {
+    const SKIP_SUBSTRS: &[&str] = &[
+        ".spec.",
+        ".test.",
+        "/__tests__/",
+        "/tests/",
+        ".stories.",
+        "seeder",
+        "/seed/",
+        "fixture",
+        "/migrations/",
+        "messagecatalog",
+        "messagecodes",
+        "/locales/",
+        "/i18n/",
+        "/constants/",
+        "/enums/",
+    ];
+    const SKIP_SUFFIXES: &[&str] = &[
+        "codes.cs",
+        "constants.cs",
+        "enums.cs",
+        "enums.ts",
+        "constants.ts",
+    ];
     let p = rel_path.to_lowercase();
-    if p.contains(".spec.")
-        || p.contains(".test.")
-        || p.contains("/__tests__/")
-        || p.contains("/tests/")
-        || p.contains(".stories.")
-        || p.contains("seeder")
-        || p.contains("/seed/")
-        || p.contains("fixture")
-        || p.contains("/migrations/")
-        || p.contains("messagecatalog")
-        || p.contains("messagecodes")
-        || p.contains("invmessages")
-        || p.contains("invmessagecatalog")
-        || p.contains("/locales/")
-        || p.contains("/i18n/")
-        || p.contains("/constants/")
-        || p.contains("/enums/")
-        || p.ends_with("codes.cs")
-        || p.ends_with("constants.cs")
-        || p.ends_with("enums.cs")
-        || p.ends_with("enums.ts")
-        || p.ends_with("constants.ts")
+    if p.starts_with("tests/")
+        || p.starts_with("__tests__/")
+        || SKIP_SUBSTRS.iter().any(|s| p.contains(s))
+        || SKIP_SUFFIXES.iter().any(|s| p.ends_with(s))
     {
         return true;
     }
-    if let Some(ex) = extra_excl {
-        if ex.is_match(rel_path) {
-            return true;
-        }
-    }
-    false
+    extra_excl.map(|ex| ex.is_match(rel_path)).unwrap_or(false)
 }
 
 fn extract_constant_defs_fast(file: &ScannedFile, ignored: &HashSet<String>) -> Vec<ConstantDef> {

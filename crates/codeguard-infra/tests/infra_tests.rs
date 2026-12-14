@@ -1,0 +1,266 @@
+use codeguard_domain::config::{RuleDefinition, WorkspaceConfig};
+use codeguard_domain::models::{Category, Issue, Severity};
+use codeguard_infra::baseline_repo::{load_baseline, save_baseline};
+use codeguard_infra::config_repo::{auto_detect, load_or_detect};
+use codeguard_infra::git_client::{compute_workspace_git_signature, git_changed_files};
+use codeguard_infra::init_writer::write_init_artifacts;
+use codeguard_infra::rule_repo::{load_custom_rules, upsert_promoted_rule};
+use codeguard_infra::shell_runner::run_deep_checks;
+use codeguard_infra::source_loader::{
+    collect_all_files, collect_workspace_files, load_single_scanned, resolve_safe_path,
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "codeguard_infra_test_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn path(&self) -> &PathBuf {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn config_auto_detect_all_stacks_and_smart_golden_examples() {
+    let tmp = TempDir::new("autodetect");
+    let r = tmp.path();
+
+    // Multi-stack under app/
+    fs::create_dir_all(r.join("app/fe/src/views")).unwrap();
+    fs::write(r.join("app/fe/package.json"), r#"{"name":"fe","dependencies":{"vue":"3"},"scripts":{"lint":"eslint ."}}"#).unwrap();
+    let vue_lines: String = (0..25).map(|i| format!("const a{} = {};\n", i, i)).collect();
+    fs::write(r.join("app/fe/src/views/OrdersView.vue"), format!("<template><div/></template>\n<script setup lang=\"ts\">\n{}</script>\n", vue_lines)).unwrap();
+
+    fs::create_dir_all(r.join("app/be/src/Controllers")).unwrap();
+    fs::write(r.join("app/be/Demo.sln"), "").unwrap();
+    let cs_lines: String = (0..25).map(|i| format!("// line {}\n", i)).collect();
+    fs::write(r.join("app/be/src/Controllers/OrdersController.cs"), format!("using System;\n{}public class OrdersController {{}}\n", cs_lines)).unwrap();
+
+    fs::create_dir_all(r.join("app/py/src")).unwrap();
+    fs::write(r.join("app/py/pyproject.toml"), "[project]\nname='p'\n").unwrap();
+    fs::write(r.join("app/py/src/worker.py"), (0..20).map(|i| format!("x{} = {}\n", i, i)).collect::<String>()).unwrap();
+
+    fs::create_dir_all(r.join("app/goapp/internal")).unwrap();
+    fs::write(r.join("app/goapp/go.mod"), "module demo\n").unwrap();
+    fs::write(r.join("app/goapp/internal/svc.go"), format!("package internal\n{}", (0..20).map(|i| format!("// {}\n", i)).collect::<String>())).unwrap();
+
+    fs::create_dir_all(r.join("app/phpapp/app/Services")).unwrap();
+    fs::write(r.join("app/phpapp/composer.json"), "{}").unwrap();
+    fs::write(r.join("app/phpapp/app/Services/OrderService.php"), format!("<?php\n{}", (0..20).map(|i| format!("// {}\n", i)).collect::<String>())).unwrap();
+
+    fs::create_dir_all(r.join("app/rsapp/src")).unwrap();
+    fs::write(r.join("app/rsapp/Cargo.toml"), "[package]\nname='r'\n").unwrap();
+    fs::write(r.join("app/rsapp/src/engine.rs"), (0..20).map(|i| format!("// {}\n", i)).collect::<String>()).unwrap();
+
+    let cfg = auto_detect(r);
+    assert_eq!(cfg.workspaces.len(), 6);
+    assert!(cfg.workspaces.iter().any(|w| w.stack == "ts-vue" && w.golden_examples.contains_key("view")));
+    assert!(cfg.workspaces.iter().any(|w| w.stack == "dotnet" && w.golden_examples.contains_key("controller")));
+    assert!(cfg.workspaces.iter().any(|w| w.stack == "python" && w.golden_examples.contains_key("module")));
+    assert!(cfg.workspaces.iter().any(|w| w.stack == "go" && w.golden_examples.contains_key("package")));
+    assert!(cfg.workspaces.iter().any(|w| w.stack == "php" && w.golden_examples.contains_key("service")));
+    assert!(cfg.workspaces.iter().any(|w| w.stack == "rust" && w.golden_examples.contains_key("module")));
+    assert!(!cfg.naming.symbol_rules.is_empty());
+
+    // Empty dir falls back to generic workspace
+    let empty = TempDir::new("empty");
+    let gcfg = auto_detect(empty.path());
+    assert_eq!(gcfg.workspaces.len(), 1);
+    assert_eq!(gcfg.workspaces[0].stack, "generic");
+}
+
+#[test]
+fn init_writer_portable_and_absolute_and_load_or_detect() {
+    let tmp = TempDir::new("init");
+    let r = tmp.path();
+    fs::write(r.join("package.json"), r#"{"name":"react-app","dependencies":{"react":"18"}}"#).unwrap();
+
+    let cfg = auto_detect(r);
+    let summary = write_init_artifacts(r, &cfg, true, true, &["all".into()], false).unwrap();
+    assert!(summary.contains("CodeGuard initialized successfully"));
+    assert!(r.join(".codeguard.yml").exists());
+    assert!(r.join(".codeguard/rules/universal-js-ts.yml").exists());
+    assert!(r.join(".codeguard/rules/project-vi-i18n.yml").exists());
+    assert!(r.join(".codeguard/rules/project-rbac-routes.yml").exists());
+    assert!(r.join(".agents/plugins/codeguard/mcp_config.json").exists());
+    assert!(r.join(".githooks/codeguard-pre-commit.sh").exists());
+
+    // Portable mode must contain zero absolute paths
+    let mcp_txt = fs::read_to_string(r.join(".agents/plugins/codeguard/mcp_config.json")).unwrap();
+    assert!(mcp_txt.contains(r#""command": "codeguard""#));
+    assert!(!mcp_txt.contains("--root"));
+
+    // Load back from disk
+    let loaded = load_or_detect(r).unwrap();
+    assert_eq!(loaded.workspaces[0].stack, "ts-react");
+
+    // Absolute-paths mode embeds --root
+    let tmp2 = TempDir::new("init_abs");
+    fs::write(tmp2.path().join("Cargo.toml"), "[package]\nname='x'\n").unwrap();
+    let cfg2 = auto_detect(tmp2.path());
+    write_init_artifacts(tmp2.path(), &cfg2, true, false, &[], true).unwrap();
+    let mcp2 = fs::read_to_string(tmp2.path().join(".codeguard/adapters/mcp.json")).unwrap();
+    assert!(mcp2.contains("--root"));
+}
+
+#[test]
+fn baseline_and_rule_repos_roundtrip() {
+    let tmp = TempDir::new("repos");
+    let r = tmp.path();
+
+    let bpath = r.join(".codeguard/baseline.json");
+    assert!(load_baseline(&bpath).is_none());
+
+    let issue = Issue {
+        id: "r:a.ts:1".into(),
+        rule_id: "r".into(),
+        category: Category::Hardcode,
+        severity: Severity::Error,
+        workspace: "fe".into(),
+        file: "a.ts".into(),
+        line: 1,
+        message: "bad".into(),
+        snippet: None,
+        reuse_hint: None,
+        fingerprint: "abcdef0123456789".into(),
+        in_baseline: false,
+    };
+    let saved = save_baseline(&bpath, &[issue]).unwrap();
+    assert_eq!(saved.total_fingerprints, 1);
+    let loaded = load_baseline(&bpath).unwrap();
+    assert!(loaded.entries.contains_key("abcdef0123456789"));
+
+    // Custom & promoted rules
+    let rule = RuleDefinition {
+        id: "custom.no-axios".into(),
+        severity: Severity::Error,
+        category: Category::Convention,
+        languages: vec!["ts".into()],
+        include_paths: vec![],
+        exclude_paths: vec![],
+        pattern: r"axios\.".into(),
+        not_pattern: None,
+        vue_section: None,
+        message: "No raw axios".into(),
+        reuse_hint: Some("Use apiClient".into()),
+    };
+    let p = upsert_promoted_rule(r, ".codeguard/rules", rule.clone()).unwrap();
+    assert!(p.exists());
+    // Upsert same id replaces cleanly (no duplicates)
+    upsert_promoted_rule(r, ".codeguard/rules", rule).unwrap();
+    let defs = load_custom_rules(r, ".codeguard/rules").unwrap();
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].id, "custom.no-axios");
+}
+
+#[test]
+fn source_loader_enforces_path_boundary_and_collects_files() {
+    let tmp = TempDir::new("loader");
+    let r = tmp.path();
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::create_dir_all(r.join("node_modules/pkg")).unwrap();
+    fs::write(r.join("src/ok.ts"), "export const x = 1;\n").unwrap();
+    fs::write(r.join("node_modules/pkg/skip.ts"), "export const y = 2;\n").unwrap();
+
+    let cfg = auto_detect(r);
+    assert!(resolve_safe_path(r, "src/ok.ts").is_ok());
+    assert!(resolve_safe_path(r, "src/missing.ts").is_err());
+    // Path traversal outside repo root MUST be denied
+    let outside = TempDir::new("outside");
+    let outside_file = outside.path().join("secret.txt");
+    fs::write(&outside_file, "secret").unwrap();
+    let err = resolve_safe_path(r, outside_file.to_str().unwrap()).unwrap_err();
+    assert!(err.to_string().contains("Access denied"));
+
+    let scanned = load_single_scanned(r, &cfg, "src/ok.ts").unwrap();
+    assert_eq!(scanned.rel_path, "src/ok.ts");
+    assert_eq!(scanned.lang, "ts");
+
+    let all = collect_all_files(r, &cfg);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].rel_path, "src/ok.ts");
+    let ws_files = collect_workspace_files(r, &cfg.workspaces[0]);
+    assert_eq!(ws_files.len(), 1);
+}
+
+#[test]
+fn git_client_and_shell_runner_work_end_to_end() {
+    let tmp = TempDir::new("git_shell");
+    let r = tmp.path();
+
+    // Init tiny git repo
+    Command::new("git").args(["init"]).current_dir(r).output().unwrap();
+    fs::write(r.join("a.ts"), "export const a = 1;\n").unwrap();
+    let changed = git_changed_files(r, false);
+    assert!(changed.contains("a.ts"));
+    let sig = compute_workspace_git_signature(r);
+    assert!(sig.contains("a.ts:"));
+
+    // Shell runner: passing and failing extra_checks
+    let mut cfg = auto_detect(r);
+    cfg.workspaces = vec![WorkspaceConfig {
+        name: "demo".into(),
+        root: ".".into(),
+        stack: "generic".into(),
+        solution: None,
+        golden_examples: BTreeMap::new(),
+        reuse_roots: vec![],
+        standards_docs: vec![],
+        extra_checks: vec!["echo ok".into(), "echo 'TS2322: bad type error' && exit 1".into()],
+        ignore_paths: vec![],
+    }];
+
+    let (results, issues) = run_deep_checks(r, &cfg, Some("demo"));
+    assert_eq!(results.len(), 2);
+    assert!(results[0].passed);
+    assert!(!results[1].passed);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].rule_id, "adapter.deep-check");
+    assert!(issues[0].message.contains("TS2322"));
+
+    // Non-matching workspace filter skips cleanly; missing root dir skips cleanly
+    let (empty_res, empty_iss) = run_deep_checks(r, &cfg, Some("other_ws"));
+    assert!(empty_res.is_empty() && empty_iss.is_empty());
+
+    // Failing command with no error keyword falls back to last lines
+    cfg.workspaces[0].extra_checks = vec!["echo 'something went sideways' && exit 1".into()];
+    let (res2, iss2) = run_deep_checks(r, &cfg, None);
+    assert!(!res2[0].passed);
+    assert!(iss2[0].message.contains("something went sideways"));
+
+    // Unsafe solution name sanitized / missing workspace dir skipped
+    cfg.workspaces.push(WorkspaceConfig {
+        name: "missing".into(),
+        root: "does_not_exist".into(),
+        stack: "dotnet".into(),
+        solution: Some("bad;rm -rf /".into()),
+        golden_examples: BTreeMap::new(),
+        reuse_roots: vec![],
+        standards_docs: vec![],
+        extra_checks: vec![],
+        ignore_paths: vec![],
+    });
+    let (res3, _) = run_deep_checks(r, &cfg, Some("missing"));
+    assert!(res3.is_empty());
+}

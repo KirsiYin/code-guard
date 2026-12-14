@@ -62,6 +62,16 @@ codeguard reuse Permission
 9. `codeguard_complexity(path?, workspace?, top?, min_cc?)` — Tree-sitter AST function complexity analyzer (Cyclomatic Complexity, nesting, LOC, params) with refactoring suggestions.
 10. `codeguard_promote_rule(id, pattern, message, not_pattern?, include_paths?, exclude_paths?, vue_section?, ...)` — Compound Loop v2: turn a PR review finding into a sharp permanent YAML rule and dry-run it immediately.
 
+## Architecture (4-Layer Cargo Workspace)
+
+CodeGuard follows a compile-time enforced Hexagonal / Layered Workspace architecture (`crates/*` + root binary):
+
+- `crates/codeguard-domain` — Pure data models, config schemas, path/glob/fingerprint utilities, and analyzer traits (zero I/O).
+- `crates/codeguard-infra` — Data access & system I/O (`config_repo`, `baseline_repo`, `rule_repo`, `source_loader`, `git_client`, `shell_runner`, `init_writer`).
+- `crates/codeguard-engines` — Pure in-memory static analysis engines (`parser`, `ast/{symbols,outline,references,fallback,complexity}`, `rules`, `constants`, `templates`, `naming`, `deadcode`, `duplicate`, `ratchet`, unified `pipeline`).
+- `crates/codeguard-app` — Application Services (`AuditService`, `ContextService`, `NavigationService`, `GovernanceService`, `WorkspaceSession`).
+- `src/` (root `codeguard` binary) — Thin driving interfaces (`cli`, `mcp`, `hooks`, `formatters`) depending strictly on `codeguard-app` + `codeguard-domain`.
+
 ## Security & Portability Notes
 - **Workspace boundary:** MCP file-reading tools enforce that target paths resolve inside the configured repository root.
 - **Deep checks (`--deep`):** Executes compiler/linter commands configured in `.codeguard.yml` (`extra_checks`). Only run `--deep` on trusted repositories.

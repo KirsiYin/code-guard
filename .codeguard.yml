@@ -1,0 +1,103 @@
+version: 1
+mode: strict
+baseline: .codeguard/baseline.json
+
+workspaces:
+  - name: codeguard
+    root: "."
+    stack: rust
+    reuse_roots:
+      - crates
+      - src
+    ignore_paths:
+      - target/**
+
+rules:
+  enable_builtin_secrets: true
+  enable_anti_bypass: true
+  enable_anti_test_gaming: true
+  bypass_exclude_paths:
+    - crates/codeguard-engines/src/rules.rs
+
+duplicate:
+  enabled: true
+  min_lines: 8
+  min_tokens: 45
+
+deadcode:
+  enabled: true
+  check_orphan_files: true
+  check_unused_exports: true
+  check_commented_blocks: true
+  commented_min_lines: 4
+
+complexity:
+  enabled: true
+  max_cc: 18
+  max_nesting: 5
+  max_fn_lines: 100
+  max_params: 7
+  severity: error
+
+constants:
+  enabled: true
+  check_known_literals: true
+  check_magic_literals: true
+  check_sql_literals: true
+  severity: error
+
+naming:
+  symbol_rules:
+    - id: naming.rs.types-pascal
+      languages: ["rs"]
+      kinds: ["struct", "enum", "trait"]
+      exclude_paths: ["**/tests/**", "tests/**"]
+      pattern: '^[A-Z][a-zA-Z0-9]*$'
+      message: "Rust struct/enum/trait must use UpperCamelCase."
+      reuse_hint: "Rename type to UpperCamelCase."
+      severity: error
+    - id: naming.rs.fn-snake
+      languages: ["rs"]
+      kinds: ["fn"]
+      exclude_paths: ["**/tests/**", "tests/**"]
+      pattern: '^_?[a-z][a-z0-9_]*$'
+      message: "Rust function must use snake_case."
+      reuse_hint: "Rename function to snake_case."
+      severity: error
+
+architecture:
+  rules:
+    - id: arch.domain-zero-layer-deps
+      from: ["crates/codeguard-domain/src/**"]
+      forbid_imports:
+        - codeguard_infra
+        - codeguard_engines
+        - codeguard_app
+      message: "Domain layer must not depend on infra, engines, or app layers."
+      reuse_hint: "Keep pure data models and utilities in codeguard-domain."
+      severity: error
+    - id: arch.engines-pure-no-io
+      from: ["crates/codeguard-engines/src/**"]
+      forbid_imports:
+        - codeguard_infra
+        - codeguard_app
+        - "std::fs"
+      message: "Engines layer must stay pure (no infra/app imports or direct filesystem I/O)."
+      reuse_hint: "Pass in-memory ScannedFile slices from codeguard-app instead."
+      severity: error
+    - id: arch.infra-no-engines-or-app
+      from: ["crates/codeguard-infra/src/**"]
+      forbid_imports:
+        - codeguard_engines
+        - codeguard_app
+      message: "Infra layer must not depend on engines or app layers."
+      reuse_hint: "Depend only on codeguard-domain models/configs."
+      severity: error
+    - id: arch.binary-uses-app-only
+      from: ["src/**"]
+      forbid_imports:
+        - codeguard_engines
+        - codeguard_infra
+      message: "Root binary presentation layer must call codeguard-app services, not engines/infra directly."
+      reuse_hint: "Route calls through AuditService, NavigationService, ContextService, or GovernanceService."
+      severity: error

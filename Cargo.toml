@@ -1,19 +1,20 @@
-[package]
-name = "codeguard"
-version = "0.8.0"
+[workspace]
+members = [
+    ".",
+    "crates/codeguard-domain",
+    "crates/codeguard-infra",
+    "crates/codeguard-engines",
+    "crates/codeguard-app",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
-readme = "README.md"
 repository = "https://github.com/KirsiYin/code-guard"
-description = "Plug-and-play multi-IDE, multi-stack Rust MCP server & hook runner powered by Tree-sitter AST"
-keywords = ["mcp", "tree-sitter", "linter", "code-quality", "static-analysis"]
-categories = ["development-tools"]
 
-[[bin]]
-name = "codeguard"
-path = "src/main.rs"
-
-[dependencies]
+[workspace.dependencies]
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 globset = "0.4"
@@ -33,6 +34,33 @@ tree-sitter-php = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-rust = "0.23"
 tree-sitter-typescript = "0.23"
+codeguard-domain = { path = "crates/codeguard-domain" }
+codeguard-infra = { path = "crates/codeguard-infra" }
+codeguard-engines = { path = "crates/codeguard-engines" }
+codeguard-app = { path = "crates/codeguard-app" }
+
+[package]
+name = "codeguard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+repository.workspace = true
+description = "Plug-and-play multi-IDE, multi-stack Rust MCP server & hook runner powered by Tree-sitter AST"
+keywords = ["mcp", "tree-sitter", "linter", "code-quality", "static-analysis"]
+categories = ["development-tools"]
+
+[[bin]]
+name = "codeguard"
+path = "src/main.rs"
+
+[dependencies]
+# Driving interfaces depend ONLY on Application Services + Domain (never engines or infra directly!)
+codeguard-app.workspace = true
+codeguard-domain.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
 
 [profile.release]
 opt-level = 3

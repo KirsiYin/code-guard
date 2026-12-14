@@ -1,0 +1,590 @@
+use crate::session_cache::WorkspaceSession;
+use anyhow::Result;
+use codeguard_domain::config::{is_source_file, is_test_path, lang_from_path, CodeguardConfig};
+use codeguard_domain::models::{
+    AuditOptions, AuditReport, Issue, ScannedFile, Severity, WorkspaceStats,
+};
+use codeguard_domain::util::{build_globset, normalize_rel_path};
+use codeguard_engines::constants::{check_file_constants, ConstantIndex};
+use codeguard_engines::deadcode::detect_deadcode;
+use codeguard_engines::duplicate::detect_duplicates;
+use codeguard_engines::naming::{check_file_name, check_file_symbol_naming};
+use codeguard_engines::pipeline::{analyze_files_parallel, analyze_single_file};
+use codeguard_engines::ratchet::apply_ratchet;
+use codeguard_engines::reuse::SymbolIndex;
+use codeguard_engines::rules::{
+    compile_rules, contains_test_gaming_directive, has_disallowed_bypass_line, CompiledRule,
+};
+use codeguard_engines::templates::{check_file_architecture, check_file_templates};
+use codeguard_infra::baseline_repo::load_baseline;
+use codeguard_infra::git_client::git_changed_files;
+use codeguard_infra::rule_repo::load_custom_rules;
+use codeguard_infra::shell_runner::run_deep_checks;
+use codeguard_infra::source_loader::{
+    collect_all_files, collect_workspace_files, load_single_scanned, resolve_safe_path,
+};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub struct SingleFileCheckResult {
+    pub file: String,
+    pub skipped_non_source: bool,
+    pub passed: bool,
+    pub mode: String,
+    pub issues: Vec<Issue>,
+}
+
+pub enum PreEditVerdict {
+    Allow,
+    Deny(String),
+}
+
+pub struct ConstantsAuditResult {
+    pub duration_ms: u128,
+    pub indexed_constants: usize,
+    pub known_count: usize,
+    pub magic_count: usize,
+    pub issues: Vec<Issue>,
+}
+
+pub struct AuditService;
+
+impl AuditService {
+    pub fn load_compiled_rules(root: &Path, cfg: &CodeguardConfig) -> Result<Vec<CompiledRule>> {
+        let custom = load_custom_rules(root, &cfg.rules.custom_dir)?;
+        Ok(compile_rules(cfg, custom))
+    }
+
+    pub fn audit_repo(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        opts: &AuditOptions,
+    ) -> Result<AuditReport> {
+        let start = Instant::now();
+        let all_files = collect_all_files(root, cfg);
+        let rules = Self::load_compiled_rules(root, cfg)?;
+        let sym_index = SymbolIndex::build(&all_files);
+
+        let target_files: Vec<ScannedFile> = all_files
+            .iter()
+            .filter(|f| file_matches_opts(f, opts))
+            .cloned()
+            .collect();
+
+        let const_index = if cfg.constants.enabled && cfg.constants.check_known_literals {
+            Some(ConstantIndex::build(&all_files, &cfg.constants))
+        } else {
+            None
+        };
+
+        // 1. Unified single-file analyzer pipeline (rules, templates, arch, naming, fallbacks, complexity, constants)
+        let mut issues =
+            analyze_files_parallel(&target_files, cfg, &rules, const_index.as_ref());
+
+        // 2. Repo-graph Deadcode detection
+        let mut dead_issues = detect_deadcode(&all_files, &sym_index, &cfg.deadcode);
+        dead_issues.retain(|i| issue_matches_opts(i, opts));
+        issues.extend(dead_issues);
+
+        // 3. Repo-graph Duplicate detection
+        let (mut duplicates, mut dup_issues) = detect_duplicates(&all_files, &cfg.duplicate);
+        dup_issues.retain(|i| issue_matches_opts(i, opts));
+        if let Some(pf) = opts.path_filter {
+            duplicates.retain(|g| g.locations.iter().any(|l| l.file.contains(pf)));
+        }
+        if let Some(only) = opts.only_files {
+            duplicates.retain(|g| g.locations.iter().any(|l| only.contains(&l.file)));
+        }
+        issues.extend(dup_issues);
+
+        // 4. Optional deep build/linter checks
+        if opts.include_deep {
+            let (_deep_results, deep_issues) =
+                run_deep_checks(root, cfg, opts.workspace_filter);
+            issues.extend(deep_issues);
+        }
+
+        // 5. Category filter
+        if let Some(cat) = opts.category_filter {
+            if !cat.is_empty() && cat != "all" {
+                let cat_l = cat.to_lowercase();
+                issues.retain(|i| i.category.to_string() == cat_l);
+            }
+        }
+
+        // 6. Baseline / Ratchet
+        let baseline_path = root.join(&cfg.baseline);
+        let baseline = load_baseline(&baseline_path);
+        let passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
+
+        issues.sort_by(|a, b| {
+            a.in_baseline
+                .cmp(&b.in_baseline)
+                .then_with(|| a.severity.cmp(&b.severity))
+                .then_with(|| a.file.cmp(&b.file))
+                .then_with(|| a.line.cmp(&b.line))
+        });
+
+        // 7. Workspace stats & rule counts aggregation
+        let ws_stats = aggregate_workspace_stats(cfg, &target_files, &issues);
+        let top_rules = aggregate_top_rules(&issues);
+        let new_issues = issues.iter().filter(|i| !i.in_baseline).count();
+        let baseline_issues = issues.iter().filter(|i| i.in_baseline).count();
+
+        Ok(AuditReport {
+            root: root.to_string_lossy().to_string(),
+            mode: cfg.mode.clone(),
+            duration_ms: start.elapsed().as_millis(),
+            total_files: target_files.len(),
+            total_issues: issues.len(),
+            new_issues,
+            baseline_issues,
+            passed,
+            workspaces: ws_stats,
+            issues,
+            duplicates,
+            top_rules,
+        })
+    }
+
+    pub fn check_changed(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        staged_only: bool,
+        deep: bool,
+    ) -> Result<Option<AuditReport>> {
+        let changed = git_changed_files(root, staged_only);
+        if changed.is_empty() && !deep {
+            return Ok(None);
+        }
+        let opts = AuditOptions {
+            only_files: if changed.is_empty() {
+                None
+            } else {
+                Some(&changed)
+            },
+            include_deep: deep,
+            ..Default::default()
+        };
+        Ok(Some(Self::audit_repo(root, cfg, &opts)?))
+    }
+
+    pub fn check_single_file(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        session: Option<&mut WorkspaceSession>,
+        fp: &str,
+        enforce_safe_boundary: bool,
+        include_unused_imports: bool,
+    ) -> Result<SingleFileCheckResult> {
+        let Some(scanned) = load_target_single_file(root, cfg, fp, enforce_safe_boundary)? else {
+            return Ok(SingleFileCheckResult {
+                file: normalize_rel_path(root, fp),
+                skipped_non_source: true,
+                passed: true,
+                mode: cfg.mode.clone(),
+                issues: Vec::new(),
+            });
+        };
+
+        let rules = Self::load_compiled_rules(root, cfg)?;
+        let mut owned_cidx: Option<ConstantIndex> = None;
+        let cidx_ref = resolve_single_file_const_index(
+            root,
+            cfg,
+            session,
+            &scanned.workspace,
+            &mut owned_cidx,
+        );
+
+        let mut issues = analyze_single_file(
+            &scanned,
+            cfg,
+            &rules,
+            cidx_ref,
+            include_unused_imports,
+        );
+        let baseline = load_baseline(&root.join(&cfg.baseline));
+        let passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
+
+        Ok(SingleFileCheckResult {
+            file: scanned.rel_path,
+            skipped_non_source: false,
+            passed,
+            mode: cfg.mode.clone(),
+            issues,
+        })
+    }
+
+    /// Unified Pre-Edit Guard (protected paths, anti-bypass, anti-test-gaming, pre-write blueprint/arch/naming).
+    pub fn validate_pre_edit(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        file_path: Option<&str>,
+        edit_texts: &[&str],
+        proposed_new_file_content: Option<&str>,
+    ) -> PreEditVerdict {
+        if let Some(reason) = check_protected_and_bypass(root, cfg, file_path, edit_texts) {
+            return PreEditVerdict::Deny(reason);
+        }
+        if let Some(reason) = check_pre_write_new_file(root, cfg, file_path, proposed_new_file_content)
+        {
+            return PreEditVerdict::Deny(reason);
+        }
+        PreEditVerdict::Allow
+    }
+
+    pub fn audit_constants(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        path_filter: Option<&str>,
+        workspace_filter: Option<&str>,
+    ) -> ConstantsAuditResult {
+        let start = Instant::now();
+        let mut const_cfg = cfg.constants.clone();
+        const_cfg.enabled = true;
+
+        let all_files = collect_all_files(root, cfg);
+        let idx = ConstantIndex::build(&all_files, &const_cfg);
+
+        let target_files: Vec<_> = all_files
+            .iter()
+            .filter(|f| {
+                matches_filter(&f.workspace, &f.rel_path, workspace_filter, path_filter, None)
+            })
+            .collect();
+
+        let mut issues: Vec<_> = target_files
+            .par_iter()
+            .flat_map(|f| check_file_constants(f, &idx, &const_cfg))
+            .collect();
+        issues.sort_by(|a, b| {
+            a.rule_id
+                .cmp(&b.rule_id)
+                .then(a.file.cmp(&b.file))
+                .then(a.line.cmp(&b.line))
+        });
+
+        let known_count = issues
+            .iter()
+            .filter(|i| i.rule_id == "ast.known-constant-literal")
+            .count();
+        let magic_count = issues
+            .iter()
+            .filter(|i| i.rule_id == "ast.magic-domain-literal")
+            .count();
+
+        ConstantsAuditResult {
+            duration_ms: start.elapsed().as_millis(),
+            indexed_constants: idx.total_defs,
+            known_count,
+            magic_count,
+            issues,
+        }
+    }
+}
+
+fn aggregate_workspace_stats(
+    cfg: &CodeguardConfig,
+    target_files: &[ScannedFile],
+    issues: &[Issue],
+) -> Vec<WorkspaceStats> {
+    let mut ws_file_counts: HashMap<String, usize> = HashMap::new();
+    for f in target_files {
+        *ws_file_counts.entry(f.workspace.clone()).or_default() += 1;
+    }
+
+    let mut ws_stats = Vec::new();
+    for ws in &cfg.workspaces {
+        let mut by_cat: BTreeMap<String, usize> = BTreeMap::new();
+        let mut errors = 0;
+        let mut warnings = 0;
+        let mut new_cnt = 0;
+        let mut base_cnt = 0;
+
+        for i in issues.iter().filter(|i| i.workspace == ws.name) {
+            *by_cat.entry(i.category.to_string()).or_default() += 1;
+            match i.severity {
+                Severity::Error => errors += 1,
+                Severity::Warning => warnings += 1,
+                Severity::Info => {}
+            }
+            if i.in_baseline {
+                base_cnt += 1;
+            } else {
+                new_cnt += 1;
+            }
+        }
+
+        ws_stats.push(WorkspaceStats {
+            name: ws.name.clone(),
+            stack: ws.stack.clone(),
+            files_scanned: *ws_file_counts.get(&ws.name).unwrap_or(&0),
+            errors,
+            warnings,
+            new_issues: new_cnt,
+            baseline_issues: base_cnt,
+            by_category: by_cat,
+        });
+    }
+    ws_stats
+}
+
+fn aggregate_top_rules(issues: &[Issue]) -> Vec<(String, usize)> {
+    let mut rule_counts: HashMap<String, usize> = HashMap::new();
+    for i in issues {
+        *rule_counts.entry(i.rule_id.clone()).or_default() += 1;
+    }
+    let mut top_rules: Vec<(String, usize)> = rule_counts.into_iter().collect();
+    top_rules.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_rules
+}
+
+fn load_target_single_file(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    fp: &str,
+    enforce_safe_boundary: bool,
+) -> Result<Option<ScannedFile>> {
+    let abs = if enforce_safe_boundary {
+        resolve_safe_path(root, fp)?
+    } else {
+        let raw = if Path::new(fp).is_absolute() {
+            PathBuf::from(fp)
+        } else {
+            root.join(fp)
+        };
+        if !raw.is_file() {
+            anyhow::bail!("File not found: {}", fp);
+        }
+        raw
+    };
+
+    if !is_source_file(&abs) {
+        return Ok(None);
+    }
+
+    if enforce_safe_boundary {
+        return Ok(Some(load_single_scanned(root, cfg, fp)?));
+    }
+
+    let rel = normalize_rel_path(root, fp);
+    let Some(ws) = cfg.workspaces.iter().find(|w| {
+        w.root == "." || rel.starts_with(&format!("{}/", w.root.trim_end_matches('/')))
+    }) else {
+        return Ok(None);
+    };
+
+    Ok(Some(ScannedFile {
+        workspace: ws.name.clone(),
+        rel_path: rel,
+        lang: lang_from_path(&abs),
+        content: std::fs::read_to_string(&abs)?,
+    }))
+}
+
+fn resolve_single_file_const_index<'a>(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    session: Option<&'a mut WorkspaceSession>,
+    workspace: &str,
+    owned_cidx: &'a mut Option<ConstantIndex>,
+) -> Option<&'a ConstantIndex> {
+    if !cfg.constants.enabled {
+        return None;
+    }
+    if let Some(sess) = session {
+        sess.ensure_fresh(root, cfg);
+        return sess.const_index.as_ref();
+    }
+    if cfg.constants.check_known_literals {
+        if let Some(ws) = cfg.workspaces.iter().find(|w| w.name == workspace) {
+            let ws_files = collect_workspace_files(root, ws);
+            *owned_cidx = Some(ConstantIndex::build(&ws_files, &cfg.constants));
+        }
+        return owned_cidx.as_ref();
+    }
+    None
+}
+
+fn check_protected_and_bypass(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    file_path: Option<&str>,
+    edit_texts: &[&str],
+) -> Option<String> {
+    let fp = file_path?;
+    let rel = normalize_rel_path(root, fp);
+
+    if let Some(protected) = build_globset(&cfg.protected_paths) {
+        if protected.is_match(&rel) {
+            return Some(format!(
+                "BLOCKED by CodeGuard: `{}` is a protected governance/rule/baseline file. Ask the human before modifying rules or baselines.",
+                rel
+            ));
+        }
+    }
+
+    if cfg.rules.enable_anti_bypass && is_source_file(Path::new(fp)) {
+        let mut excl = vec![
+            "**/*.spec.*".to_string(),
+            "**/*.test.*".to_string(),
+            "**/tests/**".to_string(),
+            "**/Tests/**".to_string(),
+        ];
+        excl.extend(cfg.rules.bypass_exclude_paths.clone());
+        let is_excluded = build_globset(&excl)
+            .map(|gs| gs.is_match(&rel))
+            .unwrap_or(false);
+        if !is_excluded {
+            let allow_re = cfg
+                .rules
+                .bypass_allow_pattern
+                .as_deref()
+                .and_then(|p| regex::Regex::new(p).ok());
+            if edit_texts
+                .iter()
+                .any(|t| has_disallowed_bypass_line(t, allow_re.as_ref()))
+            {
+                return Some(
+                    "BLOCKED by CodeGuard: Attempting to insert an inline lint/type suppression directive. Fix the root cause instead."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    if cfg.rules.enable_anti_test_gaming
+        && is_test_path(&rel)
+        && edit_texts.iter().any(|t| contains_test_gaming_directive(t))
+    {
+        return Some(
+            "BLOCKED by CodeGuard Anti-Test-Gaming: Attempting to skip/ignore/narrow tests (`.skip`, `.only`, `Skip=`, `#[ignore]`, etc.). Fix the underlying code or test instead."
+                .to_string(),
+        );
+    }
+
+    None
+}
+
+fn check_pre_write_new_file(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    file_path: Option<&str>,
+    proposed_new_file_content: Option<&str>,
+) -> Option<String> {
+    let fp = file_path?;
+    if cfg.templates.is_empty() && cfg.architecture.rules.is_empty() && cfg.naming.is_empty() {
+        return None;
+    }
+
+    let abs = if Path::new(fp).is_absolute() {
+        PathBuf::from(fp)
+    } else {
+        root.join(fp)
+    };
+    if abs.exists() {
+        return None;
+    }
+
+    let rel = normalize_rel_path(root, fp);
+    let ws_name = cfg
+        .workspaces
+        .iter()
+        .find(|w| w.root == "." || rel.starts_with(&format!("{}/", w.root.trim_end_matches('/'))))
+        .map(|w| w.name.clone())
+        .unwrap_or_else(|| "default".into());
+
+    let mut pre_issues = check_file_name(&rel, &ws_name, &cfg.naming);
+    if is_source_file(Path::new(fp)) {
+        if let Some(content) = proposed_new_file_content {
+            let virtual_file = ScannedFile {
+                workspace: ws_name,
+                rel_path: rel.clone(),
+                lang: lang_from_path(Path::new(fp)),
+                content: content.to_string(),
+            };
+            pre_issues.extend(check_file_templates(&virtual_file, &cfg.templates));
+            pre_issues.extend(check_file_architecture(&virtual_file, &cfg.architecture));
+            pre_issues.extend(check_file_symbol_naming(&virtual_file, &cfg.naming));
+        }
+    }
+
+    let blocking: Vec<_> = pre_issues
+        .iter()
+        .filter(|i| i.severity == Severity::Error)
+        .collect();
+    if blocking.is_empty() {
+        return None;
+    }
+
+    let details: Vec<String> = blocking
+        .iter()
+        .take(8)
+        .map(|i| {
+            format!(
+                "- [{}] line {}: {} {}",
+                i.rule_id,
+                i.line,
+                i.message,
+                i.reuse_hint
+                    .as_deref()
+                    .map(|h| format!("(Hint: {})", h))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    Some(format!(
+        "BLOCKED by CodeGuard Pre-Write Guard: new file `{}` violates {} template/architecture/naming rule(s). Call `codeguard_context` first and fix:\n{}",
+        rel,
+        blocking.len(),
+        details.join("\n")
+    ))
+}
+
+fn matches_filter(
+    workspace: &str,
+    rel_path: &str,
+    workspace_filter: Option<&str>,
+    path_filter: Option<&str>,
+    only_files: Option<&HashSet<String>>,
+) -> bool {
+    if let Some(ws) = workspace_filter {
+        if !ws.is_empty() && ws != "all" && !workspace.eq_ignore_ascii_case(ws) {
+            return false;
+        }
+    }
+    if let Some(pf) = path_filter {
+        if !pf.is_empty() && !rel_path.contains(pf) {
+            return false;
+        }
+    }
+    if let Some(only) = only_files {
+        if !only.contains(rel_path) {
+            return false;
+        }
+    }
+    true
+}
+
+fn file_matches_opts(f: &ScannedFile, opts: &AuditOptions) -> bool {
+    matches_filter(
+        &f.workspace,
+        &f.rel_path,
+        opts.workspace_filter,
+        opts.path_filter,
+        opts.only_files,
+    )
+}
+
+fn issue_matches_opts(i: &Issue, opts: &AuditOptions) -> bool {
+    matches_filter(
+        &i.workspace,
+        &i.file,
+        opts.workspace_filter,
+        opts.path_filter,
+        opts.only_files,
+    )
+}

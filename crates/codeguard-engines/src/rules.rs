@@ -1,21 +1,8 @@
-use crate::config::{is_source_file, lang_from_path, CodeguardConfig, RuleDefinition, RulePack, WorkspaceConfig};
-use crate::models::{Category, Issue, Severity};
-use anyhow::Result;
-use globset::{Glob, GlobSet, GlobSetBuilder};
-use ignore::WalkBuilder;
-use rayon::prelude::*;
+use codeguard_domain::config::{CodeguardConfig, RuleDefinition};
+use codeguard_domain::models::{Category, Issue, ScannedFile, Severity};
+use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
+use globset::GlobSet;
 use regex::Regex;
-use sha2::{Digest, Sha256};
-use std::fs;
-use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone)]
-pub struct ScannedFile {
-    pub workspace: String,
-    pub rel_path: String,
-    pub lang: &'static str,
-    pub content: String,
-}
 
 pub struct CompiledRule {
     pub def: RuleDefinition,
@@ -25,119 +12,9 @@ pub struct CompiledRule {
     pub exclude: Option<GlobSet>,
 }
 
-pub fn build_globset(patterns: &[String]) -> Option<GlobSet> {
-    if patterns.is_empty() {
-        return None;
-    }
-    let mut b = GlobSetBuilder::new();
-    for p in patterns {
-        if let Ok(g) = Glob::new(p) {
-            b.add(g);
-        }
-    }
-    b.build().ok()
-}
-
-pub fn fingerprint(rule_id: &str, rel_path: &str, normalized_key: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(rule_id.as_bytes());
-    hasher.update(b"|");
-    hasher.update(rel_path.as_bytes());
-    hasher.update(b"|");
-    hasher.update(normalized_key.trim().as_bytes());
-    let digest = hasher.finalize();
-    hex::encode(&digest[..8])
-}
-
-pub fn collect_workspace_files(root: &Path, ws: &WorkspaceConfig) -> Vec<ScannedFile> {
-    let ws_root = if ws.root == "." {
-        root.to_path_buf()
-    } else {
-        root.join(&ws.root)
-    };
-    if !ws_root.exists() {
-        return Vec::new();
-    }
-
-    let ignore_set = build_globset(&ws.ignore_paths);
-    let mut paths = Vec::new();
-
-    let walker = WalkBuilder::new(&ws_root)
-        .hidden(false)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .build();
-
-    for entry in walker.flatten() {
-        let p = entry.path();
-        if !p.is_file() || !is_source_file(p) {
-            continue;
-        }
-        // Skip common build/vendor/git directories even if not in .gitignore
-        let rel_ws = p
-            .strip_prefix(&ws_root)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        if rel_ws.contains("node_modules/")
-            || rel_ws.contains("/bin/")
-            || rel_ws.contains("/obj/")
-            || rel_ws.starts_with("bin/")
-            || rel_ws.starts_with("obj/")
-            || rel_ws.contains("/dist/")
-            || rel_ws.starts_with("dist/")
-            || rel_ws.contains("/target/")
-            || rel_ws.starts_with(".git/")
-            || rel_ws.contains("/.git/")
-        {
-            continue;
-        }
-
-        if let Some(ref ig) = ignore_set {
-            if ig.is_match(&rel_ws) {
-                continue;
-            }
-        }
-        paths.push(p.to_path_buf());
-    }
-
-    paths
-        .par_iter()
-        .filter_map(|p| {
-            // Skip huge generated files (> 512 KB)
-            let meta = fs::metadata(p).ok()?;
-            if meta.len() > 512 * 1024 {
-                return None;
-            }
-            let content = fs::read_to_string(p).ok()?;
-            let rel_path = p
-                .strip_prefix(root)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            Some(ScannedFile {
-                workspace: ws.name.clone(),
-                rel_path,
-                lang: lang_from_path(p),
-                content,
-            })
-        })
-        .collect()
-}
-
-pub fn collect_all_files(root: &Path, cfg: &CodeguardConfig) -> Vec<ScannedFile> {
-    let mut all = Vec::new();
-    for ws in &cfg.workspaces {
-        all.extend(collect_workspace_files(root, ws));
-    }
-    all
-}
-
-pub fn load_compiled_rules(root: &Path, cfg: &CodeguardConfig) -> Result<Vec<CompiledRule>> {
+/// Build built-in security, anti-bypass, and anti-test-gaming rules from config (pure in-memory).
+pub fn builtin_rule_defs(cfg: &CodeguardConfig) -> Vec<RuleDefinition> {
     let mut defs = Vec::new();
-
     if cfg.rules.enable_anti_bypass {
         let mut excl = vec![
             "**/*.spec.*".into(),
@@ -211,28 +88,13 @@ pub fn load_compiled_rules(root: &Path, cfg: &CodeguardConfig) -> Result<Vec<Com
         });
     }
 
-    let rules_dir = root.join(&cfg.rules.custom_dir);
-    if rules_dir.is_dir() {
-        let mut rule_files: Vec<PathBuf> = fs::read_dir(&rules_dir)?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                matches!(
-                    p.extension().and_then(|s| s.to_str()),
-                    Some("yml") | Some("yaml")
-                )
-            })
-            .collect();
-        rule_files.sort();
+    defs
+}
 
-        for rf in rule_files {
-            if let Ok(text) = fs::read_to_string(&rf) {
-                if let Ok(pack) = serde_yaml::from_str::<RulePack>(&text) {
-                    defs.extend(pack.rules);
-                }
-            }
-        }
-    }
+/// Compile built-in + custom YAML rules into ready-to-scan regex/glob matchers.
+pub fn compile_rules(cfg: &CodeguardConfig, custom_defs: Vec<RuleDefinition>) -> Vec<CompiledRule> {
+    let mut defs = builtin_rule_defs(cfg);
+    defs.extend(custom_defs);
 
     let mut compiled = Vec::new();
     for def in defs {
@@ -252,15 +114,7 @@ pub fn load_compiled_rules(root: &Path, cfg: &CodeguardConfig) -> Result<Vec<Com
             });
         }
     }
-
-    Ok(compiled)
-}
-
-pub fn scan_files(files: &[ScannedFile], rules: &[CompiledRule]) -> Vec<Issue> {
-    files
-        .par_iter()
-        .flat_map(|f| scan_single_file(f, rules))
-        .collect()
+    compiled
 }
 
 pub fn scan_single_file(file: &ScannedFile, rules: &[CompiledRule]) -> Vec<Issue> {
@@ -424,12 +278,40 @@ fn strip_trailing_line_comment(line: &str) -> &str {
     line
 }
 
-pub fn truncate_str(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{}...", taken)
-    } else {
-        taken
-    }
+pub fn contains_test_gaming_directive(s: &str) -> bool {
+    let Ok(re) = regex::Regex::new(
+        r"(\b(it|test|describe|suite)\.(skip|only)\s*\(|\b(xit|xtest|xdescribe)\s*\(|\[(Fact|Theory)\s*\([^)]*Skip\s*=|\[Ignore(\s*\(|\])|@(pytest\.mark|unittest)\.skip\b|\bt\.Skip(f|Now)?\s*\(|#\[ignore\b|markTestSkipped\s*\()",
+    ) else {
+        return false;
+    };
+    s.lines().any(|line| {
+        let t = line.trim();
+        !t.starts_with("//") && !t.starts_with('#') && re.is_match(line)
+    })
 }
+
+pub fn has_disallowed_bypass_line(text: &str, allow_re: Option<&regex::Regex>) -> bool {
+    text.lines().any(|line| {
+        if !contains_bypass_directive(line) {
+            return false;
+        }
+        if let Some(re) = allow_re {
+            if re.is_match(line) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+pub fn contains_bypass_directive(s: &str) -> bool {
+    let patterns = [
+        "eslint-disable",
+        "@ts-ignore",
+        "@ts-nocheck",
+        "#pragma warning disable",
+        "codeguard-ignore",
+    ];
+    patterns.iter().any(|p| s.contains(p))
+}
+

@@ -1,8 +1,7 @@
-use crate::ast::language_for_file;
-use crate::config::{ArchitectureConfig, ArchitectureRule, CodeguardConfig, TemplateRule};
-use crate::models::{Category, Issue};
-use crate::scanner::{build_globset, fingerprint, truncate_str, ScannedFile};
-use rayon::prelude::*;
+use crate::parser::{extract_vue_script_blocks, language_for_file};
+use codeguard_domain::config::{ArchitectureConfig, ArchitectureRule, TemplateRule};
+use codeguard_domain::models::{Category, Issue, ScannedFile};
+use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use regex::Regex;
 use tree_sitter::{Language, Node, Parser};
 
@@ -45,7 +44,6 @@ pub fn check_file_templates(file: &ScannedFile, templates: &[TemplateRule]) -> V
     if templates.is_empty() {
         return Vec::new();
     }
-
     let matched = matching_templates(&file.rel_path, templates);
     if matched.is_empty() {
         return Vec::new();
@@ -59,118 +57,134 @@ pub fn check_file_templates(file: &ScannedFile, templates: &[TemplateRule]) -> V
             .golden_file
             .as_ref()
             .map(|g| format!("Follow canonical template `{}`.", g));
-
-        // 1. Max lines check
-        if let Some(max_lines) = tpl.max_lines {
-            if line_count > max_lines {
-                let rule_id = format!("template.{}.max-lines", tpl.name);
-                let fp = fingerprint(&rule_id, &file.rel_path, &max_lines.to_string());
-                issues.push(Issue {
-                    id: format!("{}:{}:1", rule_id, file.rel_path),
-                    rule_id,
-                    category: Category::Convention,
-                    severity: tpl.severity,
-                    workspace: file.workspace.clone(),
-                    file: file.rel_path.clone(),
-                    line: 1,
-                    message: format!(
-                        "File exceeds template `{}` line budget ({} > {} lines).",
-                        tpl.name, line_count, max_lines
-                    ),
-                    snippet: None,
-                    reuse_hint: Some(
-                        golden_hint
-                            .clone()
-                            .unwrap_or_else(|| {
-                                "Split responsibilities into smaller cohesive modules/helpers."
-                                    .to_string()
-                            }),
-                    ),
-                    fingerprint: fp,
-                    in_baseline: false,
-                });
-            }
-        }
-
-        // 2. Required patterns (file-level presence check)
-        for req in &tpl.required_patterns {
-            let Ok(re) = Regex::new(&req.pattern) else {
-                continue;
-            };
-            if !re.is_match(&file.content) {
-                let rule_id = format!("template.{}.required", tpl.name);
-                let fp = fingerprint(&rule_id, &file.rel_path, &req.pattern);
-                let hint = combine_hints(req.reuse_hint.as_deref(), golden_hint.as_deref());
-                issues.push(Issue {
-                    id: format!("{}:{}:1", rule_id, file.rel_path),
-                    rule_id,
-                    category: Category::Convention,
-                    severity: tpl.severity,
-                    workspace: file.workspace.clone(),
-                    file: file.rel_path.clone(),
-                    line: 1,
-                    message: format!("[template:{}] {}", tpl.name, req.message),
-                    snippet: None,
-                    reuse_hint: hint,
-                    fingerprint: fp,
-                    in_baseline: false,
-                });
-            }
-        }
-
-        // 3. Forbidden patterns (line-by-line check, skipping comments)
-        for forb in &tpl.forbidden_patterns {
-            let Ok(re) = Regex::new(&forb.pattern) else {
-                continue;
-            };
-            let mut in_block_comment = false;
-            for (idx, raw_line) in file.content.lines().enumerate() {
-                let trimmed = raw_line.trim();
-                if in_block_comment {
-                    if trimmed.contains("*/") || trimmed.contains("-->") {
-                        in_block_comment = false;
-                    }
-                    continue;
-                }
-                if trimmed.starts_with("/*") || trimmed.starts_with("<!--") {
-                    if !trimmed.contains("*/") && !trimmed.contains("-->") {
-                        in_block_comment = true;
-                    }
-                    continue;
-                }
-                if trimmed.starts_with("//")
-                    || (file.lang == "py" && trimmed.starts_with('#'))
-                    || trimmed.starts_with('*')
-                {
-                    continue;
-                }
-
-                if re.is_match(raw_line) {
-                    let line_no = idx + 1;
-                    let snip = truncate_str(trimmed, 120);
-                    let rule_id = format!("template.{}.forbidden", tpl.name);
-                    let fp = fingerprint(&rule_id, &file.rel_path, &snip);
-                    let hint = combine_hints(forb.reuse_hint.as_deref(), golden_hint.as_deref());
-                    issues.push(Issue {
-                        id: format!("{}:{}:{}", rule_id, file.rel_path, line_no),
-                        rule_id,
-                        category: Category::Convention,
-                        severity: tpl.severity,
-                        workspace: file.workspace.clone(),
-                        file: file.rel_path.clone(),
-                        line: line_no,
-                        message: format!("[template:{}] {}", tpl.name, forb.message),
-                        snippet: Some(snip),
-                        reuse_hint: hint,
-                        fingerprint: fp,
-                        in_baseline: false,
-                    });
-                }
-            }
-        }
+        check_template_max_lines(file, tpl, line_count, golden_hint.as_deref(), &mut issues);
+        check_template_required(file, tpl, golden_hint.as_deref(), &mut issues);
+        check_template_forbidden(file, tpl, golden_hint.as_deref(), &mut issues);
     }
 
     issues
+}
+
+fn check_template_max_lines(
+    file: &ScannedFile,
+    tpl: &TemplateRule,
+    line_count: usize,
+    golden_hint: Option<&str>,
+    issues: &mut Vec<Issue>,
+) {
+    let Some(max_lines) = tpl.max_lines else {
+        return;
+    };
+    if line_count <= max_lines {
+        return;
+    }
+    let rule_id = format!("template.{}.max-lines", tpl.name);
+    let fp = fingerprint(&rule_id, &file.rel_path, &max_lines.to_string());
+    issues.push(Issue {
+        id: format!("{}:{}:1", rule_id, file.rel_path),
+        rule_id,
+        category: Category::Convention,
+        severity: tpl.severity,
+        workspace: file.workspace.clone(),
+        file: file.rel_path.clone(),
+        line: 1,
+        message: format!(
+            "File exceeds template `{}` line budget ({} > {} lines).",
+            tpl.name, line_count, max_lines
+        ),
+        snippet: None,
+        reuse_hint: Some(golden_hint.map(|s| s.to_string()).unwrap_or_else(|| {
+            "Split responsibilities into smaller cohesive modules/helpers.".to_string()
+        })),
+        fingerprint: fp,
+        in_baseline: false,
+    });
+}
+
+fn check_template_required(
+    file: &ScannedFile,
+    tpl: &TemplateRule,
+    golden_hint: Option<&str>,
+    issues: &mut Vec<Issue>,
+) {
+    for req in &tpl.required_patterns {
+        let Ok(re) = Regex::new(&req.pattern) else {
+            continue;
+        };
+        if !re.is_match(&file.content) {
+            let rule_id = format!("template.{}.required", tpl.name);
+            let fp = fingerprint(&rule_id, &file.rel_path, &req.pattern);
+            issues.push(Issue {
+                id: format!("{}:{}:1", rule_id, file.rel_path),
+                rule_id,
+                category: Category::Convention,
+                severity: tpl.severity,
+                workspace: file.workspace.clone(),
+                file: file.rel_path.clone(),
+                line: 1,
+                message: format!("[template:{}] {}", tpl.name, req.message),
+                snippet: None,
+                reuse_hint: combine_hints(req.reuse_hint.as_deref(), golden_hint),
+                fingerprint: fp,
+                in_baseline: false,
+            });
+        }
+    }
+}
+
+fn check_template_forbidden(
+    file: &ScannedFile,
+    tpl: &TemplateRule,
+    golden_hint: Option<&str>,
+    issues: &mut Vec<Issue>,
+) {
+    for forb in &tpl.forbidden_patterns {
+        let Ok(re) = Regex::new(&forb.pattern) else {
+            continue;
+        };
+        let mut in_block_comment = false;
+        for (idx, raw_line) in file.content.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            if in_block_comment {
+                if trimmed.contains("*/") || trimmed.contains("-->") {
+                    in_block_comment = false;
+                }
+                continue;
+            }
+            if trimmed.starts_with("/*") || trimmed.starts_with("<!--") {
+                if !trimmed.contains("*/") && !trimmed.contains("-->") {
+                    in_block_comment = true;
+                }
+                continue;
+            }
+            if trimmed.starts_with("//")
+                || (file.lang == "py" && trimmed.starts_with('#'))
+                || trimmed.starts_with('*')
+            {
+                continue;
+            }
+            if re.is_match(raw_line) {
+                let line_no = idx + 1;
+                let snip = truncate_str(trimmed, 120);
+                let rule_id = format!("template.{}.forbidden", tpl.name);
+                let fp = fingerprint(&rule_id, &file.rel_path, &snip);
+                issues.push(Issue {
+                    id: format!("{}:{}:{}", rule_id, file.rel_path, line_no),
+                    rule_id,
+                    category: Category::Convention,
+                    severity: tpl.severity,
+                    workspace: file.workspace.clone(),
+                    file: file.rel_path.clone(),
+                    line: line_no,
+                    message: format!("[template:{}] {}", tpl.name, forb.message),
+                    snippet: Some(snip),
+                    reuse_hint: combine_hints(forb.reuse_hint.as_deref(), golden_hint),
+                    fingerprint: fp,
+                    in_baseline: false,
+                });
+            }
+        }
+    }
 }
 
 /// Check a single file against all matching Tree-sitter AST Architecture Boundary rules.
@@ -229,47 +243,14 @@ pub fn check_file_architecture(file: &ScannedFile, arch: &ArchitectureConfig) ->
     issues
 }
 
-/// Run Template Blueprint + Architecture Boundary checks across a slice of files in parallel.
-pub fn check_all_files_templates_and_arch(
-    files: &[ScannedFile],
-    cfg: &CodeguardConfig,
-) -> Vec<Issue> {
-    if cfg.templates.is_empty() && cfg.architecture.rules.is_empty() {
-        return Vec::new();
-    }
-
-    files
-        .par_iter()
-        .flat_map(|f| {
-            let mut out = check_file_templates(f, &cfg.templates);
-            out.extend(check_file_architecture(f, &cfg.architecture));
-            out
-        })
-        .collect()
-}
-
 /// Extract real import/using/use statements via Tree-sitter AST (comments and non-import strings excluded).
 pub fn extract_ast_imports(file: &ScannedFile) -> Vec<(usize, String)> {
     let mut out = Vec::new();
 
     if file.lang == "vue" {
-        let lines: Vec<&str> = file.content.lines().collect();
-        let mut i = 0;
-        while i < lines.len() {
-            let t = lines[i].trim();
-            if t.starts_with("<script") && !t.contains("</script>") {
-                let start_line = i + 1;
-                let mut j = start_line;
-                while j < lines.len() && !lines[j].trim().starts_with("</script>") {
-                    j += 1;
-                }
-                let script_src = lines[start_line..j].join("\n");
-                let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-                collect_imports_in_source(&script_src, start_line, lang, "ts", &mut out);
-                i = j + 1;
-            } else {
-                i += 1;
-            }
+        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
+            collect_imports_in_source(&script_src, start_line, lang.clone(), "ts", &mut out);
         }
         return out;
     }
@@ -362,8 +343,8 @@ fn combine_hints(primary: Option<&str>, secondary: Option<&str>) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ArchitectureRule, TemplatePattern};
-    use crate::models::Severity;
+    use codeguard_domain::config::{ArchitectureRule, TemplatePattern};
+    use codeguard_domain::models::Severity;
 
     fn sample_file(rel_path: &str, lang: &'static str, content: &str) -> ScannedFile {
         ScannedFile {

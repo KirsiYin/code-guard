@@ -1,20 +1,10 @@
-use crate::config::{CodeguardConfig, WorkspaceConfig};
-use crate::models::{Category, Issue, Severity};
-use crate::scanner::{fingerprint, truncate_str};
+use codeguard_domain::config::{CodeguardConfig, WorkspaceConfig};
+use codeguard_domain::models::{Category, DeepCheckResult, Issue, Severity};
+use codeguard_domain::util::{fingerprint, truncate_str};
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeepCheckResult {
-    pub workspace: String,
-    pub command: String,
-    pub passed: bool,
-    pub duration_ms: u128,
-    pub error_lines: Vec<String>,
-}
 
 pub fn run_deep_checks(
     root: &Path,
@@ -54,7 +44,9 @@ pub fn run_deep_checks(
                 line: 1,
                 message: format!("[{}] {}", r.command, truncate_str(&summary, 280)),
                 snippet: r.error_lines.first().cloned(),
-                reuse_hint: Some("Fix compiler / type / stack lint errors before finishing.".into()),
+                reuse_hint: Some(
+                    "Fix compiler / type / stack lint errors before finishing.".into(),
+                ),
                 fingerprint: fp,
                 in_baseline: false,
             });
@@ -80,9 +72,7 @@ fn run_workspace_deep_checks(root: &Path, ws: &WorkspaceConfig) -> Vec<DeepCheck
         cmds.extend(ws.extra_checks.clone());
     } else {
         match ws.stack.as_str() {
-            "ts-vue" | "ts-react" | "js-ts" => {
-                cmds.push("npm run lint".into());
-            }
+            "ts-vue" | "ts-react" | "js-ts" => cmds.push("npm run lint".into()),
             "dotnet" => {
                 if let Some(ref sln) = ws.solution {
                     if is_safe_solution_name(sln) {
@@ -94,23 +84,14 @@ fn run_workspace_deep_checks(root: &Path, ws: &WorkspaceConfig) -> Vec<DeepCheck
                     cmds.push("dotnet build --nologo -v q".into());
                 }
             }
-            "python" => {
-                cmds.push("ruff check .".into());
-            }
-            "go" => {
-                cmds.push("go vet ./...".into());
-            }
-            "php" => {
-                cmds.push("vendor/bin/phpstan analyse --no-progress".into());
-            }
-            "rust" => {
-                cmds.push("cargo check --quiet".into());
-            }
+            "python" => cmds.push("ruff check .".into()),
+            "go" => cmds.push("go vet ./...".into()),
+            "php" => cmds.push("vendor/bin/phpstan analyse --no-progress".into()),
+            "rust" => cmds.push("cargo check --quiet".into()),
             _ => {}
         }
     }
 
-    // For dotnet, always include dotnet build if extra_checks didn't already include it
     if ws.stack == "dotnet" && !cmds.iter().any(|c| c.contains("dotnet build")) {
         if let Some(ref sln) = ws.solution {
             if is_safe_solution_name(sln) {

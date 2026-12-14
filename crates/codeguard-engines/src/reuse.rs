@@ -1,6 +1,5 @@
 use crate::ast::{analyze_file_ast, FileAstAnalysis};
-use crate::models::SymbolInfo;
-use crate::scanner::ScannedFile;
+use codeguard_domain::models::{ScannedFile, SymbolInfo};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -11,10 +10,8 @@ pub struct SymbolIndex {
 
 impl SymbolIndex {
     pub fn build(files: &[ScannedFile]) -> Self {
-        // Parse every file once in parallel using Tree-sitter AST
         let analyses: Vec<FileAstAnalysis> = files.par_iter().map(analyze_file_ast).collect();
 
-        // Build inverted map: identifier -> list of files where that AST identifier appears
         let mut ident_files: HashMap<&str, Vec<&str>> = HashMap::new();
         for a in &analyses {
             for ident in a.ident_counts.keys() {

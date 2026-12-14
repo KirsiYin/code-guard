@@ -1,8 +1,7 @@
 use crate::ast::extract_outline;
-use crate::config::{CodeguardConfig, FileNamingRule, NamingConfig, SymbolNamingRule};
-use crate::models::{Category, Issue};
-use crate::scanner::{build_globset, fingerprint, ScannedFile};
-use rayon::prelude::*;
+use codeguard_domain::config::{FileNamingRule, NamingConfig, SymbolNamingRule};
+use codeguard_domain::models::{Category, Issue, ScannedFile};
+use codeguard_domain::util::{build_globset, fingerprint};
 use regex::Regex;
 use std::path::Path;
 
@@ -191,21 +190,10 @@ pub fn check_file_naming(file: &ScannedFile, cfg: &NamingConfig) -> Vec<Issue> {
     issues
 }
 
-/// Check naming conventions across a slice of files in parallel.
-pub fn check_all_files_naming(files: &[ScannedFile], cfg: &CodeguardConfig) -> Vec<Issue> {
-    if cfg.naming.is_empty() {
-        return Vec::new();
-    }
-    files
-        .par_iter()
-        .flat_map(|f| check_file_naming(f, &cfg.naming))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Severity;
+    use codeguard_domain::models::Severity;
 
     #[test]
     fn enforces_file_and_ast_symbol_naming_rules() {

@@ -1,45 +1,30 @@
-use crate::config::CodeguardConfig;
 use anyhow::Result;
+use codeguard_domain::config::CodeguardConfig;
 use std::env;
 use std::fs;
 use std::path::Path;
 
-pub fn run_init(
-    root: &Path,
-    with_git_hook: bool,
-    with_antigravity: bool,
-    presets: &[String],
-    absolute_paths: bool,
-) -> Result<String> {
-    let mut actions = Vec::new();
-    let cfg = CodeguardConfig::auto_detect(root);
-
-    let bin_cmd = if absolute_paths {
-        env::current_exe()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "codeguard".to_string())
-    } else {
-        "codeguard".to_string()
-    };
-
-    // Quote binary path in shell hook commands if it contains spaces
-    let hook_bin = if bin_cmd.contains(' ') {
-        format!("\"{}\"", bin_cmd)
-    } else {
-        bin_cmd.clone()
-    };
-
-    // 1. Write .codeguard.yml if missing
-    let cfg_path = root.join(".codeguard.yml");
-    if !cfg_path.exists() {
-        let yaml = serde_yaml::to_string(&cfg)?;
-        fs::write(&cfg_path, yaml)?;
-        actions.push("Created .codeguard.yml (auto-detected workspaces & stacks)".to_string());
-    } else {
-        actions.push("Kept existing .codeguard.yml".to_string());
+fn write_rule_if_missing(
+    rules_dir: &Path,
+    filename: &str,
+    content: &str,
+    label: &str,
+    actions: &mut Vec<String>,
+) -> Result<()> {
+    let f = rules_dir.join(filename);
+    if !f.exists() {
+        fs::write(&f, content)?;
+        actions.push(label.to_string());
     }
+    Ok(())
+}
 
-    // 2. Write UNIVERSAL starter rule packs (100% generic across projects/teams)
+fn write_starter_rules(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    presets: &[String],
+    actions: &mut Vec<String>,
+) -> Result<()> {
     let rules_dir = root.join(".codeguard/rules");
     fs::create_dir_all(&rules_dir)?;
 
@@ -47,85 +32,85 @@ pub fn run_init(
         .workspaces
         .iter()
         .any(|w| matches!(w.stack.as_str(), "ts-vue" | "ts-react" | "js-ts"));
-    let has_dotnet = cfg.workspaces.iter().any(|w| w.stack == "dotnet");
-    let has_python = cfg.workspaces.iter().any(|w| w.stack == "python");
-    let has_go = cfg.workspaces.iter().any(|w| w.stack == "go");
-    let has_php = cfg.workspaces.iter().any(|w| w.stack == "php");
-    let has_rust = cfg.workspaces.iter().any(|w| w.stack == "rust");
-
-    if has_js_ts {
-        let f = rules_dir.join("universal-js-ts.yml");
-        if !f.exists() {
-            fs::write(&f, UNIVERSAL_JS_TS_RULES)?;
-            actions.push("Created .codeguard/rules/universal-js-ts.yml (generic JS/TS/Vue/React hygiene)".to_string());
-        }
-    }
-    if has_dotnet {
-        let f = rules_dir.join("universal-dotnet.yml");
-        if !f.exists() {
-            fs::write(&f, UNIVERSAL_DOTNET_RULES)?;
-            actions.push("Created .codeguard/rules/universal-dotnet.yml (generic .NET/C# hygiene)".to_string());
-        }
-    }
-    if has_python {
-        let f = rules_dir.join("universal-python.yml");
-        if !f.exists() {
-            fs::write(&f, UNIVERSAL_PYTHON_RULES)?;
-            actions.push("Created .codeguard/rules/universal-python.yml".to_string());
-        }
-    }
-    if has_go {
-        let f = rules_dir.join("universal-go.yml");
-        if !f.exists() {
-            fs::write(&f, UNIVERSAL_GO_RULES)?;
-            actions.push("Created .codeguard/rules/universal-go.yml".to_string());
-        }
-    }
-    if has_php {
-        let f = rules_dir.join("universal-php.yml");
-        if !f.exists() {
-            fs::write(&f, UNIVERSAL_PHP_RULES)?;
-            actions.push("Created .codeguard/rules/universal-php.yml".to_string());
-        }
-    }
-    if has_rust {
-        let f = rules_dir.join("universal-rust.yml");
-        if !f.exists() {
-            fs::write(&f, UNIVERSAL_RUST_RULES)?;
-            actions.push("Created .codeguard/rules/universal-rust.yml".to_string());
+    let stack_packs: &[(&str, bool, &str, &str)] = &[
+        (
+            "universal-js-ts.yml",
+            has_js_ts,
+            UNIVERSAL_JS_TS_RULES,
+            "Created .codeguard/rules/universal-js-ts.yml (generic JS/TS/Vue/React hygiene)",
+        ),
+        (
+            "universal-dotnet.yml",
+            cfg.workspaces.iter().any(|w| w.stack == "dotnet"),
+            UNIVERSAL_DOTNET_RULES,
+            "Created .codeguard/rules/universal-dotnet.yml (generic .NET/C# hygiene)",
+        ),
+        (
+            "universal-python.yml",
+            cfg.workspaces.iter().any(|w| w.stack == "python"),
+            UNIVERSAL_PYTHON_RULES,
+            "Created .codeguard/rules/universal-python.yml",
+        ),
+        (
+            "universal-go.yml",
+            cfg.workspaces.iter().any(|w| w.stack == "go"),
+            UNIVERSAL_GO_RULES,
+            "Created .codeguard/rules/universal-go.yml",
+        ),
+        (
+            "universal-php.yml",
+            cfg.workspaces.iter().any(|w| w.stack == "php"),
+            UNIVERSAL_PHP_RULES,
+            "Created .codeguard/rules/universal-php.yml",
+        ),
+        (
+            "universal-rust.yml",
+            cfg.workspaces.iter().any(|w| w.stack == "rust"),
+            UNIVERSAL_RUST_RULES,
+            "Created .codeguard/rules/universal-rust.yml",
+        ),
+    ];
+    for (file, enabled, body, msg) in stack_packs {
+        if *enabled {
+            write_rule_if_missing(&rules_dir, file, body, msg, actions)?;
         }
     }
 
-    let common_rules = rules_dir.join("common-hygiene.yml");
-    if !common_rules.exists() {
-        fs::write(&common_rules, STARTER_COMMON_RULES)?;
-        actions.push("Created .codeguard/rules/common-hygiene.yml".to_string());
+    write_rule_if_missing(
+        &rules_dir,
+        "common-hygiene.yml",
+        STARTER_COMMON_RULES,
+        "Created .codeguard/rules/common-hygiene.yml",
+        actions,
+    )?;
+
+    if presets.iter().any(|p| p == "vi-i18n" || p == "all") {
+        write_rule_if_missing(
+            &rules_dir,
+            "project-vi-i18n.yml",
+            PRESET_VI_I18N_RULES,
+            "Created .codeguard/rules/project-vi-i18n.yml (preset: vi-i18n)",
+            actions,
+        )?;
     }
-
-    // Optional project/team presets (opt-in via `--preset vi-i18n`, `--preset rbac-routes`, `--preset all`)
-    let want_vi = presets.iter().any(|p| p == "vi-i18n" || p == "all");
-    let want_rbac = presets.iter().any(|p| p == "rbac-routes" || p == "all");
-
-    if want_vi {
-        let f = rules_dir.join("project-vi-i18n.yml");
-        if !f.exists() {
-            fs::write(&f, PRESET_VI_I18N_RULES)?;
-            actions.push("Created .codeguard/rules/project-vi-i18n.yml (preset: vi-i18n)".to_string());
-        }
+    if presets.iter().any(|p| p == "rbac-routes" || p == "all") {
+        write_rule_if_missing(
+            &rules_dir,
+            "project-rbac-routes.yml",
+            PRESET_RBAC_ROUTES_RULES,
+            "Created .codeguard/rules/project-rbac-routes.yml (preset: rbac-routes)",
+            actions,
+        )?;
     }
-    if want_rbac {
-        let f = rules_dir.join("project-rbac-routes.yml");
-        if !f.exists() {
-            fs::write(&f, PRESET_RBAC_ROUTES_RULES)?;
-            actions.push("Created .codeguard/rules/project-rbac-routes.yml (preset: rbac-routes)".to_string());
-        }
-    }
+    Ok(())
+}
 
-    // 3. Generate Plug-and-Play IDE/CLI Adapter configs under .codeguard/adapters/
-    let adapters_dir = root.join(".codeguard/adapters");
-    fs::create_dir_all(&adapters_dir)?;
-
-    // Universal MCP config (works with Antigravity mcp_config.json, Cursor, Claude Code, VS Code, Windsurf, Codex CLI)
+fn build_mcp_and_agy_configs(
+    root: &Path,
+    bin_cmd: &str,
+    hook_bin: &str,
+    absolute_paths: bool,
+) -> (serde_json::Value, serde_json::Value) {
     let mcp_args = if absolute_paths {
         vec![
             "serve".to_string(),
@@ -143,62 +128,51 @@ pub fn run_init(
             }
         }
     });
-    fs::write(
-        adapters_dir.join("mcp.json"),
-        serde_json::to_string_pretty(&mcp_json)?,
-    )?;
-
-    // Antigravity native hooks.json (spec-compliant: PreToolUse / PostToolUse / Stop)
     let agy_hooks = serde_json::json!({
         "codeguard-guardrails": {
-            "PreToolUse": [
-                {
-                    "matcher": "edit_file|write_file",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": format!("{} hook pre-edit", hook_bin),
-                            "timeout": 10
-                        }
-                    ]
-                }
-            ],
-            "PostToolUse": [
-                {
-                    "matcher": "edit_file|write_file",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": format!("{} hook post-edit", hook_bin),
-                            "timeout": 10
-                        }
-                    ]
-                }
-            ],
-            "Stop": [
-                {
-                    "type": "command",
-                    "command": format!("{} hook stop", hook_bin),
-                    "timeout": 20
-                }
-            ]
+            "PreToolUse": [{
+                "matcher": "edit_file|write_file",
+                "hooks": [{ "type": "command", "command": format!("{} hook pre-edit", hook_bin), "timeout": 10 }]
+            }],
+            "PostToolUse": [{
+                "matcher": "edit_file|write_file",
+                "hooks": [{ "type": "command", "command": format!("{} hook post-edit", hook_bin), "timeout": 10 }]
+            }],
+            "Stop": [{
+                "type": "command",
+                "command": format!("{} hook stop", hook_bin),
+                "timeout": 20
+            }]
         }
     });
+    (mcp_json, agy_hooks)
+}
+
+fn write_ide_adapters(
+    root: &Path,
+    bin_cmd: &str,
+    hook_bin: &str,
+    mcp_json: &serde_json::Value,
+    agy_hooks: &serde_json::Value,
+    actions: &mut Vec<String>,
+) -> Result<()> {
+    let adapters_dir = root.join(".codeguard/adapters");
+    fs::create_dir_all(&adapters_dir)?;
+
+    fs::write(
+        adapters_dir.join("mcp.json"),
+        serde_json::to_string_pretty(mcp_json)?,
+    )?;
     fs::write(
         adapters_dir.join("antigravity-hooks.json"),
-        serde_json::to_string_pretty(&agy_hooks)?,
+        serde_json::to_string_pretty(agy_hooks)?,
     )?;
 
-    // Cursor native hooks adapter
     let cursor_hooks = serde_json::json!({
         "version": 1,
         "hooks": {
-            "afterFileEdit": [
-                { "command": format!("{} hook post-edit", hook_bin) }
-            ],
-            "beforeShellExecution": [
-                { "command": format!("{} hook pre-edit", hook_bin) }
-            ]
+            "afterFileEdit": [{ "command": format!("{} hook post-edit", hook_bin) }],
+            "beforeShellExecution": [{ "command": format!("{} hook pre-edit", hook_bin) }]
         }
     });
     fs::write(
@@ -206,32 +180,19 @@ pub fn run_init(
         serde_json::to_string_pretty(&cursor_hooks)?,
     )?;
 
-    // Claude Code native hooks adapter
     let claude_hooks = serde_json::json!({
         "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "Edit|Write|MultiEdit",
-                    "hooks": [
-                        { "type": "command", "command": format!("{} hook pre-edit", hook_bin) }
-                    ]
-                }
-            ],
-            "PostToolUse": [
-                {
-                    "matcher": "Edit|Write|MultiEdit",
-                    "hooks": [
-                        { "type": "command", "command": format!("{} hook post-edit", hook_bin) }
-                    ]
-                }
-            ],
-            "Stop": [
-                {
-                    "hooks": [
-                        { "type": "command", "command": format!("{} hook stop", hook_bin) }
-                    ]
-                }
-            ]
+            "PreToolUse": [{
+                "matcher": "Edit|Write|MultiEdit",
+                "hooks": [{ "type": "command", "command": format!("{} hook pre-edit", hook_bin) }]
+            }],
+            "PostToolUse": [{
+                "matcher": "Edit|Write|MultiEdit",
+                "hooks": [{ "type": "command", "command": format!("{} hook post-edit", hook_bin) }]
+            }],
+            "Stop": [{
+                "hooks": [{ "type": "command", "command": format!("{} hook stop", hook_bin) }]
+            }]
         }
     });
     fs::write(
@@ -239,38 +200,126 @@ pub fn run_init(
         serde_json::to_string_pretty(&claude_hooks)?,
     )?;
 
-    // 4. Native Antigravity Plugin bundle (.agents/plugins/codeguard/)
-    if with_antigravity {
-        let plugin_dir = root.join(".agents/plugins/codeguard");
-        let plugin_rules_dir = plugin_dir.join("rules");
-        fs::create_dir_all(&plugin_rules_dir)?;
+    let readme = ADAPTERS_README_TEMPLATE
+        .replace("{bin}", bin_cmd)
+        .replace("{hook_bin}", hook_bin);
+    fs::write(adapters_dir.join("README.md"), readme)?;
+    actions.push("Generated IDE/CLI plug-and-play adapters in .codeguard/adapters/".to_string());
+    Ok(())
+}
 
-        let plugin_manifest = serde_json::json!({
-            "name": "codeguard"
-        });
-        fs::write(
-            plugin_dir.join("plugin.json"),
-            serde_json::to_string_pretty(&plugin_manifest)?,
-        )?;
-        fs::write(
-            plugin_dir.join("mcp_config.json"),
-            serde_json::to_string_pretty(&mcp_json)?,
-        )?;
-        fs::write(
-            plugin_dir.join("hooks.json"),
-            serde_json::to_string_pretty(&agy_hooks)?,
-        )?;
-        fs::write(
-            plugin_rules_dir.join("AGENTS.md"),
-            ANTIGRAVITY_PLUGIN_RULE,
-        )?;
-        actions.push(
-            "Installed native Antigravity plugin at .agents/plugins/codeguard/ (plugin.json + mcp_config.json + hooks.json + rules/AGENTS.md)".to_string(),
-        );
+fn write_antigravity_plugin(
+    root: &Path,
+    mcp_json: &serde_json::Value,
+    agy_hooks: &serde_json::Value,
+    actions: &mut Vec<String>,
+) -> Result<()> {
+    let plugin_dir = root.join(".agents/plugins/codeguard");
+    let plugin_rules_dir = plugin_dir.join("rules");
+    fs::create_dir_all(&plugin_rules_dir)?;
+
+    fs::write(
+        plugin_dir.join("plugin.json"),
+        serde_json::to_string_pretty(&serde_json::json!({ "name": "codeguard" }))?,
+    )?;
+    fs::write(
+        plugin_dir.join("mcp_config.json"),
+        serde_json::to_string_pretty(mcp_json)?,
+    )?;
+    fs::write(
+        plugin_dir.join("hooks.json"),
+        serde_json::to_string_pretty(agy_hooks)?,
+    )?;
+    fs::write(plugin_rules_dir.join("AGENTS.md"), ANTIGRAVITY_PLUGIN_RULE)?;
+    actions.push(
+        "Installed native Antigravity plugin at .agents/plugins/codeguard/ (plugin.json + mcp_config.json + hooks.json + rules/AGENTS.md)"
+            .to_string(),
+    );
+    Ok(())
+}
+
+fn write_git_pre_commit_hook(
+    root: &Path,
+    bin_cmd: &str,
+    absolute_paths: bool,
+    actions: &mut Vec<String>,
+) -> Result<()> {
+    let githooks_dir = root.join(".githooks");
+    fs::create_dir_all(&githooks_dir)?;
+    let hook_file = githooks_dir.join("codeguard-pre-commit.sh");
+    let script = if absolute_paths {
+        format!("#!/usr/bin/env sh\nset -e\n\"{}\" hook pre-commit\n", bin_cmd)
+    } else {
+        "#!/usr/bin/env sh\nset -e\nexport PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:$PATH\"\ncodeguard hook pre-commit\n"
+            .to_string()
+    };
+    fs::write(&hook_file, script)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&hook_file)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook_file, perms)?;
+    }
+    actions.push("Created .githooks/codeguard-pre-commit.sh (executable)".to_string());
+    Ok(())
+}
+
+pub fn write_init_artifacts(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    with_git_hook: bool,
+    with_antigravity: bool,
+    presets: &[String],
+    absolute_paths: bool,
+) -> Result<String> {
+    let mut actions = Vec::new();
+
+    let bin_cmd = if absolute_paths {
+        env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "codeguard".to_string())
+    } else {
+        "codeguard".to_string()
+    };
+    let hook_bin = if bin_cmd.contains(' ') {
+        format!("\"{}\"", bin_cmd)
+    } else {
+        bin_cmd.clone()
+    };
+
+    let cfg_path = root.join(".codeguard.yml");
+    if !cfg_path.exists() {
+        fs::write(&cfg_path, serde_yaml::to_string(cfg)?)?;
+        actions.push("Created .codeguard.yml (auto-detected workspaces & stacks)".to_string());
+    } else {
+        actions.push("Kept existing .codeguard.yml".to_string());
     }
 
-    let readme = format!(
-        r#"# CodeGuard Plug-and-Play Adapters (Tree-sitter AST Powered)
+    write_starter_rules(root, cfg, presets, &mut actions)?;
+
+    let (mcp_json, agy_hooks) = build_mcp_and_agy_configs(root, &bin_cmd, &hook_bin, absolute_paths);
+    write_ide_adapters(root, &bin_cmd, &hook_bin, &mcp_json, &agy_hooks, &mut actions)?;
+
+    if with_antigravity {
+        write_antigravity_plugin(root, &mcp_json, &agy_hooks, &mut actions)?;
+    }
+    if with_git_hook {
+        write_git_pre_commit_hook(root, &bin_cmd, absolute_paths, &mut actions)?;
+    }
+
+    let mut summary = String::from("CodeGuard initialized successfully:\n");
+    for a in actions {
+        summary.push_str(&format!("- {}\n", a));
+    }
+    summary.push_str("\nDetected workspaces:\n");
+    for w in &cfg.workspaces {
+        summary.push_str(&format!("- {} (stack: {}, root: {})\n", w.name, w.stack, w.root));
+    }
+    Ok(summary)
+}
+
+const ADAPTERS_README_TEMPLATE: &str = r#"# CodeGuard Plug-and-Play Adapters (Tree-sitter AST Powered)
 
 Binary command: `{bin}`
 
@@ -305,46 +354,7 @@ Add to `.githooks/pre-commit`:
 {hook_bin} check                  # Check modified files only (git diff)
 {hook_bin} reuse Permission       # Search reusable symbols/components
 ```
-"#,
-        bin = bin_cmd,
-        hook_bin = hook_bin
-    );
-    fs::write(adapters_dir.join("README.md"), readme)?;
-    actions.push("Generated IDE/CLI plug-and-play adapters in .codeguard/adapters/".to_string());
-
-    if with_git_hook {
-        let githooks_dir = root.join(".githooks");
-        fs::create_dir_all(&githooks_dir)?;
-        let hook_file = githooks_dir.join("codeguard-pre-commit.sh");
-        let script = if absolute_paths {
-            format!(
-                "#!/usr/bin/env sh\nset -e\n\"{}\" hook pre-commit\n",
-                bin_cmd
-            )
-        } else {
-            "#!/usr/bin/env sh\nset -e\nexport PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:$PATH\"\ncodeguard hook pre-commit\n".to_string()
-        };
-        fs::write(&hook_file, script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&hook_file)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&hook_file, perms)?;
-        }
-        actions.push("Created .githooks/codeguard-pre-commit.sh (executable)".to_string());
-    }
-
-    let mut summary = String::from("CodeGuard initialized successfully:\n");
-    for a in actions {
-        summary.push_str(&format!("- {}\n", a));
-    }
-    summary.push_str("\nDetected workspaces:\n");
-    for w in &cfg.workspaces {
-        summary.push_str(&format!("- {} (stack: {}, root: {})\n", w.name, w.stack, w.root));
-    }
-    Ok(summary)
-}
+"#;
 
 const ANTIGRAVITY_PLUGIN_RULE: &str = r#"# CodeGuard Workflow (Auto-Enforced)
 
