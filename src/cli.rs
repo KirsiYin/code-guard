@@ -82,6 +82,8 @@ enum Commands {
     },
     /// Snapshot current issues into .codeguard/baseline.json (enables Ratchet mode)
     Baseline,
+    /// Sync resolved external linter/tool configs (ESLint --print-config, Biome, Ruff, Clippy, GolangCI, jscpd, knip) into local cache
+    SyncConfig,
     /// Check only modified/staged files (or a single --file) respecting Ratchet mode
     Check {
         /// Check a single file
@@ -226,6 +228,11 @@ pub fn run() -> Result<ExitCode> {
             deep,
         ),
         Commands::Baseline => cmd_baseline(&root),
+        Commands::SyncConfig => {
+            let msg = GovernanceService::sync_tool_configs(&root)?;
+            println!("{}", msg);
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Check {
             file,
             staged,

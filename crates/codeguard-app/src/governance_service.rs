@@ -7,6 +7,7 @@ use codeguard_infra::baseline_repo::save_baseline;
 use codeguard_infra::config_repo::{auto_detect, load_or_detect};
 use codeguard_infra::init_writer::write_init_artifacts;
 use codeguard_infra::rule_repo::upsert_promoted_rule;
+use codeguard_infra::tool_config_loader::sync_tool_configs;
 use std::path::{Path, PathBuf};
 
 pub struct BaselineSnapshotResult {
@@ -51,6 +52,11 @@ impl GovernanceService {
             presets,
             absolute_paths,
         )
+    }
+
+    pub fn sync_tool_configs(root: &Path) -> Result<String> {
+        let cfg = load_or_detect(root)?;
+        sync_tool_configs(root, &cfg)
     }
 
     pub fn snapshot_baseline(root: &Path) -> Result<BaselineSnapshotResult> {

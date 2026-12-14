@@ -200,6 +200,85 @@ pub struct BaselineFile {
     pub entries: BTreeMap<String, BaselineEntry>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PackageDepManifest {
+    pub workspace: String,
+    pub manifest_path: String,
+    pub dependencies: Vec<String>,
+    /// Union of dependencies + devDependencies + peerDependencies + optionalDependencies (for unlisted-dep checks).
+    pub all_declared_deps: HashSet<String>,
+    pub script_text: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExternalRefs {
+    /// Path suffixes / module references harvested from Docker, Compose, CI, Makefile, shell, manifests.
+    pub referenced_paths: HashSet<String>,
+    /// Import path aliases from tsconfig/jsconfig (prefix -> workspace-relative target dir).
+    pub path_aliases: Vec<(String, String)>,
+    /// Package manifests (e.g. package.json) for unused & unlisted dependency auditing.
+    pub package_manifests: Vec<PackageDepManifest>,
+}
+
+/// Rules & thresholds inherited from native project linters/tools (ESLint, Biome, Ruff, Clippy, GolangCI, jscpd, knip, .editorconfig).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InheritedToolPolicy {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// `Some(Some(n))` = tool sets limit `n`; `Some(None)` = tool explicitly disabled (`"off"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cc: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nesting: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fn_lines: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_params: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_file_lines: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dup_min_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dup_min_tokens: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dup_mode: Option<String>,
+    #[serde(default)]
+    pub dup_exclude_paths: Vec<String>,
+    #[serde(default)]
+    pub deadcode_entrypoints: Vec<String>,
+    #[serde(default)]
+    pub deadcode_ignore_deps: Vec<String>,
+    #[serde(default)]
+    pub ignore_paths: Vec<String>,
+    /// CodeGuard rule IDs disabled because native linter turned them `"off"` (or delegated).
+    #[serde(default)]
+    pub disabled_rule_ids: Vec<String>,
+    /// Native tool owns complexity enforcement (used by `inherit_tool_configs: delegate`).
+    #[serde(default)]
+    pub native_enforces_complexity: bool,
+    /// Native tool owns duplicate enforcement (`.jscpd.json` present).
+    #[serde(default)]
+    pub native_enforces_duplicate: bool,
+}
+
+impl InheritedToolPolicy {
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolConfigCacheEntry {
+    pub config_fingerprint: String,
+    pub policy: InheritedToolPolicy,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolConfigCache {
+    pub version: u32,
+    pub workspaces: BTreeMap<String, ToolConfigCacheEntry>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BaselineEntry {
     pub rule_id: String,

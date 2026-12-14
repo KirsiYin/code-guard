@@ -264,3 +264,199 @@ fn git_client_and_shell_runner_work_end_to_end() {
     let (res3, _) = run_deep_checks(r, &cfg, Some("missing"));
     assert!(res3.is_empty());
 }
+
+#[test]
+fn entrypoint_harvester_reads_docker_compose_ci_and_language_manifests() {
+    use codeguard_infra::entrypoint_harvester::harvest_external_refs;
+
+    let tmp = TempDir::new("harvester");
+    let r = tmp.path();
+
+    fs::create_dir_all(r.join("docker")).unwrap();
+    fs::create_dir_all(r.join(".github/workflows")).unwrap();
+    fs::create_dir_all(r.join("web/src")).unwrap();
+
+    fs::write(
+        r.join("docker/Dockerfile.worker"),
+        "FROM node:22\nCMD [\"node\", \"dist/worker.js\"]\nRUN python3 -m app.migrate\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("docker/docker-compose.yml"),
+        "services:\n  cron:\n    command: [\"node\", \"scripts/cron.mjs\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join(".github/workflows/ci.yml"),
+        "jobs:\n  test:\n    steps:\n      - run: go run ./cmd/checker\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("web/package.json"),
+        r#"{"name":"web","main":"dist/entry.js","scripts":{"lint":"node scripts/check.mjs"},"dependencies":{"axios":"^1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        r.join("web/tsconfig.json"),
+        "{\n  // comment\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("pyproject.toml"),
+        "[project.scripts]\nmytool = \"pkg.cli:main\"\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("Cargo.toml"),
+        "[[bin]]\nname = \"tool\"\npath = \"src/custom_bin.rs\"\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("composer.json"),
+        r#"{"bin":["bin/console.php"],"autoload":{"files":["app/helpers.php"]}}"#,
+    )
+    .unwrap();
+
+    let cfg = auto_detect(r);
+    let refs = harvest_external_refs(r, &cfg);
+
+    assert!(refs.referenced_paths.contains("src/worker.ts"));
+    assert!(refs.referenced_paths.contains("app/migrate.py"));
+    assert!(refs.referenced_paths.contains("scripts/cron.mjs"));
+    assert!(refs.referenced_paths.contains("cmd/checker/main.go"));
+    assert!(refs.referenced_paths.contains("web/scripts/check.mjs"));
+    assert!(refs.referenced_paths.contains("pkg/cli.py"));
+    assert!(refs.referenced_paths.contains("src/custom_bin.rs"));
+    assert!(refs.referenced_paths.contains("app/helpers.php"));
+    assert!(refs.path_aliases.iter().any(|(k, v)| k == "@/" && v == "web/src/"));
+    assert!(refs.package_manifests.iter().any(|m| m.dependencies.contains(&"axios".to_string())));
+}
+
+#[test]
+fn tool_config_loader_inherits_multi_language_configs_and_modes() {
+    use codeguard_infra::tool_config_loader::{
+        apply_tool_policy, load_all_workspace_tool_policies, sync_tool_configs,
+    };
+
+    let tmp = TempDir::new("tool_cfg");
+    let r = tmp.path();
+    fs::create_dir_all(r.join("web/src")).unwrap();
+    fs::create_dir_all(r.join("py")).unwrap();
+    fs::create_dir_all(r.join("rs")).unwrap();
+    fs::create_dir_all(r.join("goapp")).unwrap();
+
+    fs::write(r.join("web/package.json"), r#"{"name":"web"}"#).unwrap();
+    fs::write(r.join("web/src/app.ts"), "export const a = 1;\n").unwrap();
+    fs::write(
+        r.join("web/eslint.config.mjs"),
+        r#"export default [{ ignores: ['generated/**'], rules: { complexity: ['error', 24], 'max-lines': ['warn', 450], 'max-lines-per-function': ['error', { max: 140 }], 'max-depth': ['error', 6], 'max-params': 'off', 'no-console': 'off' } }];"#,
+    )
+    .unwrap();
+    fs::write(
+        r.join("web/.jscpd.json"),
+        r#"{"minLines": 12, "minTokens": 50, "mode": "strict", "ignore": ["**/gen/**"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        r.join("web/knip.json"),
+        r#"{"entry": ["scripts/custom.ts"], "ignoreDependencies": ["legacy-pkg"]}"#,
+    )
+    .unwrap();
+
+    fs::write(
+        r.join("py/pyproject.toml"),
+        "[tool.ruff.lint.mccabe]\nmax-complexity = 15\n[tool.ruff.lint.pylint]\nmax-args = 8\n",
+    )
+    .unwrap();
+    fs::write(r.join("rs/Cargo.toml"), "[package]\nname=\"x\"\nversion=\"0.1.0\"\n").unwrap();
+    fs::write(
+        r.join("rs/clippy.toml"),
+        "cognitive-complexity-threshold = 22\ntoo-many-lines-threshold = 130\n",
+    )
+    .unwrap();
+    fs::write(r.join("goapp/go.mod"), "module example.com/goapp\n").unwrap();
+    fs::write(
+        r.join("goapp/.golangci.yml"),
+        "linters-settings:\n  gocyclo:\n    min-complexity: 19\n  funlen:\n    lines: 110\nrun:\n  skip-dirs:\n    - generated\n",
+    )
+    .unwrap();
+
+    let mut cfg = auto_detect(r);
+    cfg.workspaces = vec![
+        WorkspaceConfig {
+            name: "web".into(),
+            root: "web".into(),
+            stack: "js-ts".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+        WorkspaceConfig {
+            name: "py".into(),
+            root: "py".into(),
+            stack: "python".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+        WorkspaceConfig {
+            name: "rs".into(),
+            root: "rs".into(),
+            stack: "rust".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+        WorkspaceConfig {
+            name: "goapp".into(),
+            root: "goapp".into(),
+            stack: "go".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+    ];
+
+    let policies = load_all_workspace_tool_policies(r, &cfg);
+    let web_pol = policies.get("web").expect("web policy");
+    let (eff_sync, disabled) = apply_tool_policy(&cfg, web_pol);
+    assert_eq!(eff_sync.complexity.max_cc, 24);
+    assert_eq!(eff_sync.complexity.max_fn_lines, 140);
+    assert_eq!(eff_sync.complexity.max_file_lines, Some(450));
+    assert_eq!(eff_sync.complexity.max_nesting, 6);
+    assert_eq!(eff_sync.complexity.max_params, usize::MAX); // explicitly "off" in ESLint!
+    assert_eq!(eff_sync.duplicate.min_lines, 12);
+    assert_eq!(eff_sync.duplicate.min_tokens, 50);
+    assert_eq!(eff_sync.duplicate.mode, "strict");
+    assert!(eff_sync.deadcode.entrypoints.contains(&"scripts/custom.ts".to_string()));
+    assert!(eff_sync.deadcode.ignore_deps.contains(&"legacy-pkg".to_string()));
+    assert!(disabled.contains(&"js.console-debug-leftover".to_string()));
+
+    // Delegate mode turns off CodeGuard complexity & duplicate when native linter enforces them
+    let mut del_cfg = cfg.clone();
+    del_cfg.inherit_tool_configs = "delegate".into();
+    let (eff_del, _) = apply_tool_policy(&del_cfg, web_pol);
+    assert!(!eff_del.complexity.enabled);
+    assert!(!eff_del.duplicate.enabled);
+
+    // Python / Rust / Go inheritance verified
+    assert_eq!(policies.get("py").unwrap().max_cc, Some(Some(15)));
+    assert_eq!(policies.get("rs").unwrap().max_fn_lines, Some(Some(130)));
+    assert_eq!(policies.get("goapp").unwrap().max_cc, Some(Some(19)));
+
+    // sync-config runs cleanly even without eslint installed in temp dir
+    let sync_msg = sync_tool_configs(r, &cfg).unwrap();
+    assert!(sync_msg.contains("web"));
+}

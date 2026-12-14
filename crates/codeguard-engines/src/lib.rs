@@ -2,6 +2,7 @@ pub mod ast;
 pub mod constants;
 pub mod deadcode;
 pub mod duplicate;
+pub mod import_graph;
 pub mod naming;
 pub mod parser;
 pub mod pipeline;

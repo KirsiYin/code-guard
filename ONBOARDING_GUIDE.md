@@ -39,8 +39,8 @@ bash install.sh --install-rust
 # Cài bản mới nhất trên nhánh main:
 cargo install --git https://github.com/KirsiYin/code-guard.git --force
 
-# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.8.0):
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.8.0 --force
+# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.11.0):
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.11.0 --force
 ```
 
 **Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
@@ -98,13 +98,20 @@ Lệnh này tự động:
 - Cài sẵn Plugin Antigravity tại `.agents/plugins/codeguard/` (`plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`).
 - Sinh sẵn adapter cho Cursor / Claude Code / Git trong `.codeguard/adapters/`.
 
-### 1.2. Quét thử lần đầu để nhìn bằng mắt hiện trạng dự án
+### 1.2. (Nếu dự án dùng ESLint preset từ `node_modules`) Đồng bộ cấu hình linter ngoài
+
+```bash
+codeguard sync-config
+```
+*(Tự động giải nén cấu hình cuối cùng của ESLint qua `npx eslint --print-config` vào `.codeguard/tool-config-cache.json` để hooks vẫn chạy `<5ms` mà khớp 100% ngưỡng của dự án. Các tool dạng tĩnh như `.eslintrc.json`, `biome.json`, `.jscpd.json`, `knip.json`, `pyproject.toml`, `clippy.toml`, `.golangci.yml`, `.editorconfig` được CodeGuard đọc tự động không cần chạy lệnh này.)*
+
+### 1.3. Quét thử lần đầu để nhìn bằng mắt hiện trạng dự án
 
 ```bash
 codeguard audit --format md
 ```
 
-### 1.3. Khóa nợ cũ bằng Baseline (Bật chế độ Ratchet — bắt buộc với dự án đang chạy)
+### 1.4. Khóa nợ cũ bằng Baseline (Bật chế độ Ratchet — bắt buộc với dự án đang chạy)
 
 ```bash
 codeguard baseline
@@ -183,15 +190,89 @@ rules:
 
 complexity:
   enabled: true
-  max_cc: 18                      # Ngưỡng Cyclomatic Complexity (chặn hàm MỚI vượt ngưỡng theo Ratchet)
+  max_cc: 18                      # Ngưỡng Cyclomatic Complexity (tự kế thừa từ ESLint/Ruff/Clippy nếu có)
   max_nesting: 5
   max_fn_lines: 100
   max_params: 7
+  max_file_lines: 400             # Tùy chọn: giới hạn số dòng/file (tự kế thừa từ ESLint `max-lines`)
 
 duplicate:
   enabled: true
+  mode: mild                      # strict (giống nguyên văn) | mild (mặc định, bắt cả Type-2 đổi tên biến) | weak
+  min_lines: 8
+  min_tokens: 35
+  skip_vue_template: true         # Chỉ quét logic <script> trong file .vue (tránh nhiễu HTML)
   exclude_paths: ["**/generated/**"]
+
+deadcode:
+  enabled: true
+  production_only: true           # Code chỉ còn được gọi trong test vẫn bị báo dead
+  check_unused_types: false       # Bật true nếu muốn bắt cả `export type/interface` thừa ở TS
+  check_unnecessary_exports: false # Bật true để bắt hàm/const có `export` nhưng chỉ dùng nội bộ file
+  check_unused_deps: true         # Bắt `unused-dependency` & `unlisted-dependency` trong package.json
+  ignore_deps: []                 # Các gói load động không muốn bị báo unused/unlisted
 ```
+
+### 2.2b. Kết hợp & Kế thừa Linter / Công cụ ngoài (ESLint, Biome, Ruff, Clippy, GolangCI, jscpd, knip, `.editorconfig`)
+
+CodeGuard có **2 cơ chế bổ trợ nhau** để không bao giờ xung đột ngưỡng với linter sẵn có của dự án:
+
+#### Cách 1 — Tự động kế thừa ngưỡng & ignore paths (`inherit_tool_configs`)
+
+Đặt ở cấp gốc của `.codeguard.yml`:
+
+```yaml
+inherit_tool_configs: sync   # "sync" (mặc định) | "delegate" | "off"
+```
+
+- **`sync` (mặc định, khuyến nghị):** CodeGuard tự đọc ngưỡng (`max_cc`, `max_fn_lines`, `max_file_lines`, `max_nesting`, `max_params`, `min_lines`, `min_tokens`, `ignore_paths`, `entrypoints`, `ignore_deps`) và các rule đặt `"off"` từ linter sẵn có theo từng workspace để chặn nhanh `<20ms` ở `PreToolUse` / `PostToolUse` mà **không gây false positive**:
+  - **JS/TS:** `.eslintrc.json`/`.yml`, `eslint.config.{js,mjs,cjs,ts}`, `package.json#eslintConfig`, `.eslintignore`, `biome.json*`, `.jscpd.json`, `knip.json*`
+  - **Python:** `pyproject.toml` (`[tool.ruff.lint.mccabe]`, `[tool.ruff.lint.pylint]`), `.flake8`, `setup.cfg`
+  - **Rust:** `clippy.toml` / `.clippy.toml`
+  - **Go:** `.golangci.yml` / `.golangci.yaml`
+  - **C# / .NET:** `.editorconfig` (`dotnet_diagnostic.CA1502`, `IDE0005`...)
+- **`delegate`:** Nếu workspace đã cấu hình linter gốc kiểm soát complexity hoặc `.jscpd.json`, CodeGuard **tự tắt bản nội bộ** của nhóm đó để tránh báo trùng 2 lần và nhường cho `extra_checks` chạy lúc `--deep`.
+- **`off`:** Bỏ qua hoàn toàn config linter ngoài, chỉ dùng giá trị trong `.codeguard.yml`.
+
+> **Khi dự án JS dùng `eslint.config.*` có `extends` / preset trong `node_modules`:**
+> Chạy `codeguard sync-config` (1 lần sau khi cài hoặc mỗi khi sửa `eslint.config.*`). Lệnh sẽ nhờ chính ESLint xuất cấu hình cuối cùng (`npx --no-install eslint --print-config`) và cache vào `.codeguard/tool-config-cache.json` để hooks vẫn chạy tức thì.
+
+#### Cách 2 — Gắn thêm lệnh linter / kiểm tra ngoài vào `extra_checks` (chạy khi `--deep`)
+
+Mọi công cụ kiểm tra ngoài (ESLint, `vue-tsc`, `knip`, `jscpd`, `ruff`, `mypy`, `golangci-lint`, `cargo clippy`, `dotnet format`, `phpstan`...) đều có thể gắn thẳng vào `workspaces[].extra_checks` trong `.codeguard.yml`. Khi chạy `codeguard check --deep`, `codeguard audit --deep` hoặc MCP `codeguard_final_verify(deep: true)`, CodeGuard sẽ chạy tuần tự từng lệnh trong đúng thư mục workspace và gom lỗi vào báo cáo chung (`adapter.deep-check`):
+
+```yaml
+workspaces:
+  - name: frontend
+    root: app/frontend
+    stack: ts-vue
+    extra_checks:
+      - npm run lint                       # ESLint + vue-tsc của dự án
+      - npx --no-install knip --production # Tùy chọn: chạy kèm knip sâu cho plugin framework
+      - npx --no-install jscpd src         # Tùy chọn: đối chiếu thêm jscpd
+
+  - name: backend
+    root: app/backend
+    stack: dotnet
+    solution: MyProject.sln
+    extra_checks:
+      - dotnet format --verify-no-changes
+
+  - name: worker
+    root: services/worker
+    stack: python
+    extra_checks:
+      - ruff check .
+      - mypy src
+
+  - name: gateway
+    root: services/gateway
+    stack: go
+    extra_checks:
+      - golangci-lint run
+```
+
+*(Lưu ý bảo mật: `extra_checks` thực thi lệnh shell cục bộ khi có cờ `--deep`, chỉ chạy `--deep` trên các repository đáng tin cậy.)*
 
 ### 2.3. Tùy chỉnh luật quy ước riêng của dự án trong `.codeguard/rules/project-*.yml`
 
@@ -220,7 +301,7 @@ rules:
 
 ### 2.4. Thêm Entrypoints đặc thù (chỉ khi thấy báo nhầm `orphan-file`)
 
-Lõi `codeguard` đã loại trừ sẵn hơn 30 pattern chuẩn (`*.config.*`, `*.d.ts`, `main.*`, `App.*`, `Program.cs`, `*Controller.cs`, `views/**`, `pages/**`, `*.spec.*`...). Nếu dự án dùng framework có thư mục auto-load riêng (ví dụ `plugins/**`, `middleware/**`, `workers/**`), chỉ cần thêm vào `deadcode.entrypoints` trong `.codeguard.yml`:
+Lõi `codeguard` đã **tự động thu thập external entrypoints** từ toàn bộ repo root (`Dockerfile*`, `docker-compose*.yml`, `.github/workflows/*.yml`, `.gitlab-ci.yml`, `Makefile`, `*.sh`, `package.json`, `pyproject.toml`, `Cargo.toml`, `composer.json`, và file có shebang `#!`) cùng hơn 35 pattern chuẩn (`*.config.*`, `*.d.ts`, `.storybook/**`, `main.*`, `App.*`, `Program.cs`, `*Controller.cs`, `views/**`, `pages/**`, `cmd/**`, `*.spec.*`...). Chỉ khi dự án có thư mục auto-load đặc thù khác (ví dụ `plugins/**`, `middleware/**`, `workers/**`), mới cần thêm vào `deadcode.entrypoints` trong `.codeguard.yml`:
 
 ```yaml
 deadcode:
@@ -360,7 +441,8 @@ codeguard --version
 | Terminal chạy được `codeguard`, nhưng **Antigravity / Cursor** báo không tìm thấy lệnh | GUI IDE không load `~/.zshrc`. Chạy `sudo ln -sf "$HOME/.cargo/bin/codeguard" /usr/local/bin/codeguard` (hoặc chạy `codeguard init --antigravity --absolute-paths` cho máy local). |
 | `Repository not found` khi `git clone` / `cargo install` | Repo đang Private hoặc SSH đang dùng sai tài khoản GitHub. Chạy `gh auth login` (chọn HTTPS) hoặc kiểm tra `ssh -T git@github.com`. |
 | AI không sửa được `.codeguard.yml` / `.codeguard/rules/*.yml` | Đúng thiết kế bảo vệ (`protected_paths` trong `PreToolUse`). Bạn tự sửa tay hoặc duyệt cho phép, hoặc dùng MCP `codeguard_promote_rule` để thêm rule vào `promoted.yml`. |
-| Sau khi bật thêm rule mới (`complexity`, `templates`, `naming`) bị `Stop` hook chặn hàng loạt file cũ | Chạy `codeguard baseline` 1 lần để khóa nợ cũ vào `.codeguard/baseline.json`; từ đó chỉ chặn lỗi **mới phát sinh**. |
+| Sau khi bật thêm rule mới (`complexity`, `templates`, `naming`) hoặc nâng từ `v0.9` lên `v0.11` bị báo nhiều lỗi cũ / duplicate mới | Chạy `codeguard baseline` 1 lần để khóa mốc Ratchet mới vào `.codeguard/baseline.json` (bản `v0.11` đổi duplicate sang AST token-hash); từ đó chỉ chặn lỗi **mới phát sinh**. |
+| Dự án đã có `eslint.config.*` dùng preset ngoài (`extends` từ `node_modules`) nhưng CodeGuard chưa khớp ngưỡng | Chạy `codeguard sync-config` để giải nén và cache rule cuối cùng của ESLint vào `.codeguard/tool-config-cache.json` (hoặc đặt `inherit_tool_configs: delegate` nếu muốn giao hẳn cho `npm run lint` trong `extra_checks`). |
 
 ---
 

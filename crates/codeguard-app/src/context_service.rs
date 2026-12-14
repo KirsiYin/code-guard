@@ -7,6 +7,7 @@ use codeguard_engines::ast::extract_outline;
 use codeguard_engines::naming::{matching_file_naming_rules, matching_symbol_naming_rules};
 use codeguard_engines::templates::{matching_arch_rules, matching_templates};
 use codeguard_infra::source_loader::load_single_scanned;
+use codeguard_infra::tool_config_loader::{apply_tool_policy, load_workspace_tool_policy_cached};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -42,9 +43,16 @@ impl ContextService {
             (Some(w), Some(cidx)) => cidx.nearby_constant_groups(&w.name, &rel_target, 8),
             _ => Vec::new(),
         };
+        let tool_policy = ws
+            .filter(|_| !cfg.inherit_tool_configs.eq_ignore_ascii_case("off"))
+            .map(|w| load_workspace_tool_policy_cached(root, w))
+            .unwrap_or_default();
+        let (eff_cfg, _) = apply_tool_policy(cfg, &tool_policy);
 
         Ok(json!({
             "mode": cfg.mode,
+            "inherit_tool_configs": cfg.inherit_tool_configs,
+            "inherited_tool_sources": tool_policy.sources,
             "target": rel_target,
             "workspace": ws,
             "matched_templates": template_guides,
@@ -53,7 +61,7 @@ impl ContextService {
                 "file_rules": naming_file_rules,
                 "symbol_rules": naming_symbol_rules
             },
-            "complexity_limits": cfg.complexity,
+            "complexity_limits": eff_cfg.complexity,
             "constants_policy": cfg.constants,
             "indexed_constants_count": session.const_index.as_ref().map(|c| c.total_defs).unwrap_or(0),
             "nearby_constant_classes": nearby_constants,

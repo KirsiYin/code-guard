@@ -17,11 +17,15 @@ use codeguard_engines::rules::{
 };
 use codeguard_engines::templates::{check_file_architecture, check_file_templates};
 use codeguard_infra::baseline_repo::load_baseline;
+use codeguard_infra::entrypoint_harvester::harvest_external_refs;
 use codeguard_infra::git_client::git_changed_files;
 use codeguard_infra::rule_repo::load_custom_rules;
 use codeguard_infra::shell_runner::run_deep_checks;
 use codeguard_infra::source_loader::{
     collect_all_files, collect_workspace_files, load_single_scanned, resolve_safe_path,
+};
+use codeguard_infra::tool_config_loader::{
+    apply_tool_policy, load_all_workspace_tool_policies, load_workspace_tool_policy_cached,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -63,9 +67,9 @@ impl AuditService {
         opts: &AuditOptions,
     ) -> Result<AuditReport> {
         let start = Instant::now();
-        let all_files = collect_all_files(root, cfg);
-        let rules = Self::load_compiled_rules(root, cfg)?;
-        let sym_index = SymbolIndex::build(&all_files);
+        let plan = CategoryPlan::from_filter(opts.category_filter);
+        let all_files = collect_scoped_files(root, cfg, opts.workspace_filter);
+        let tool_policies = load_all_workspace_tool_policies(root, cfg);
 
         let target_files: Vec<ScannedFile> = all_files
             .iter()
@@ -73,40 +77,42 @@ impl AuditService {
             .cloned()
             .collect();
 
-        let const_index = if cfg.constants.enabled && cfg.constants.check_known_literals {
-            Some(ConstantIndex::build(&all_files, &cfg.constants))
+        let mut issues = Vec::new();
+        if plan.need_single_file {
+            issues.extend(run_single_file_phase(
+                root,
+                cfg,
+                &all_files,
+                &target_files,
+                &tool_policies,
+            )?);
+        }
+
+        if plan.need_deadcode {
+            issues.extend(run_deadcode_phase(
+                root,
+                cfg,
+                &all_files,
+                opts,
+                &tool_policies,
+            ));
+        }
+
+        let duplicates = if plan.need_duplicate {
+            let (dups, dup_issues) =
+                run_duplicate_phase(cfg, &all_files, opts, &tool_policies);
+            issues.extend(dup_issues);
+            dups
         } else {
-            None
+            Vec::new()
         };
 
-        // 1. Unified single-file analyzer pipeline (rules, templates, arch, naming, fallbacks, complexity, constants)
-        let mut issues =
-            analyze_files_parallel(&target_files, cfg, &rules, const_index.as_ref());
-
-        // 2. Repo-graph Deadcode detection
-        let mut dead_issues = detect_deadcode(&all_files, &sym_index, &cfg.deadcode);
-        dead_issues.retain(|i| issue_matches_opts(i, opts));
-        issues.extend(dead_issues);
-
-        // 3. Repo-graph Duplicate detection
-        let (mut duplicates, mut dup_issues) = detect_duplicates(&all_files, &cfg.duplicate);
-        dup_issues.retain(|i| issue_matches_opts(i, opts));
-        if let Some(pf) = opts.path_filter {
-            duplicates.retain(|g| g.locations.iter().any(|l| l.file.contains(pf)));
-        }
-        if let Some(only) = opts.only_files {
-            duplicates.retain(|g| g.locations.iter().any(|l| only.contains(&l.file)));
-        }
-        issues.extend(dup_issues);
-
-        // 4. Optional deep build/linter checks
         if opts.include_deep {
             let (_deep_results, deep_issues) =
                 run_deep_checks(root, cfg, opts.workspace_filter);
             issues.extend(deep_issues);
         }
 
-        // 5. Category filter
         if let Some(cat) = opts.category_filter {
             if !cat.is_empty() && cat != "all" {
                 let cat_l = cat.to_lowercase();
@@ -114,7 +120,6 @@ impl AuditService {
             }
         }
 
-        // 6. Baseline / Ratchet
         let baseline_path = root.join(&cfg.baseline);
         let baseline = load_baseline(&baseline_path);
         let passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
@@ -127,7 +132,6 @@ impl AuditService {
                 .then_with(|| a.line.cmp(&b.line))
         });
 
-        // 7. Workspace stats & rule counts aggregation
         let ws_stats = aggregate_workspace_stats(cfg, &target_files, &issues);
         let top_rules = aggregate_top_rules(&issues);
         let new_issues = issues.iter().filter(|i| !i.in_baseline).count();
@@ -190,10 +194,11 @@ impl AuditService {
         };
 
         let rules = Self::load_compiled_rules(root, cfg)?;
+        let (eff_cfg, disabled_rules) = resolve_single_ws_policy(root, cfg, &scanned.workspace);
         let mut owned_cidx: Option<ConstantIndex> = None;
         let cidx_ref = resolve_single_file_const_index(
             root,
-            cfg,
+            &eff_cfg,
             session,
             &scanned.workspace,
             &mut owned_cidx,
@@ -201,11 +206,14 @@ impl AuditService {
 
         let mut issues = analyze_single_file(
             &scanned,
-            cfg,
+            &eff_cfg,
             &rules,
             cidx_ref,
             include_unused_imports,
         );
+        if !disabled_rules.is_empty() {
+            issues.retain(|i| !disabled_rules.contains(&i.rule_id));
+        }
         let baseline = load_baseline(&root.join(&cfg.baseline));
         let passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
 
@@ -587,4 +595,219 @@ fn issue_matches_opts(i: &Issue, opts: &AuditOptions) -> bool {
         opts.path_filter,
         opts.only_files,
     )
+}
+
+struct CategoryPlan {
+    need_single_file: bool,
+    need_deadcode: bool,
+    need_duplicate: bool,
+}
+
+impl CategoryPlan {
+    fn from_filter(cat: Option<&str>) -> Self {
+        match cat.map(|s| s.trim().to_lowercase()).as_deref() {
+            None | Some("") | Some("all") => Self {
+                need_single_file: true,
+                need_deadcode: true,
+                need_duplicate: true,
+            },
+            Some("deadcode") => Self {
+                need_single_file: false,
+                need_deadcode: true,
+                need_duplicate: false,
+            },
+            Some("duplicate") => Self {
+                need_single_file: false,
+                need_deadcode: false,
+                need_duplicate: true,
+            },
+            Some("build") => Self {
+                need_single_file: false,
+                need_deadcode: false,
+                need_duplicate: false,
+            },
+            _ => Self {
+                need_single_file: true,
+                need_deadcode: false,
+                need_duplicate: false,
+            },
+        }
+    }
+}
+
+fn collect_scoped_files(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    workspace_filter: Option<&str>,
+) -> Vec<ScannedFile> {
+    let Some(ws_f) = workspace_filter.filter(|s| !s.is_empty() && *s != "all") else {
+        return collect_all_files(root, cfg);
+    };
+    let mut out = Vec::new();
+    for ws in &cfg.workspaces {
+        if ws.name.eq_ignore_ascii_case(ws_f) {
+            out.extend(collect_workspace_files(root, ws));
+        }
+    }
+    out
+}
+
+fn resolve_single_ws_policy(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    ws_name: &str,
+) -> (CodeguardConfig, Vec<String>) {
+    if cfg.inherit_tool_configs.eq_ignore_ascii_case("off") {
+        return (cfg.clone(), Vec::new());
+    }
+    let Some(ws) = cfg.workspaces.iter().find(|w| w.name == ws_name) else {
+        return (cfg.clone(), Vec::new());
+    };
+    let pol = load_workspace_tool_policy_cached(root, ws);
+    apply_tool_policy(cfg, &pol)
+}
+
+fn run_single_file_phase(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    all_files: &[ScannedFile],
+    target_files: &[ScannedFile],
+    tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+) -> Result<Vec<Issue>> {
+    let rules = AuditService::load_compiled_rules(root, cfg)?;
+    let const_index = if cfg.constants.enabled && cfg.constants.check_known_literals {
+        Some(ConstantIndex::build(all_files, &cfg.constants))
+    } else {
+        None
+    };
+
+    if tool_policies.is_empty() {
+        return Ok(analyze_files_parallel(
+            target_files,
+            cfg,
+            &rules,
+            const_index.as_ref(),
+        ));
+    }
+
+    let mut by_ws: HashMap<&str, Vec<ScannedFile>> = HashMap::new();
+    for f in target_files {
+        by_ws.entry(f.workspace.as_str()).or_default().push(f.clone());
+    }
+    let mut out = Vec::new();
+    for (ws_name, ws_files) in by_ws {
+        let (eff_cfg, disabled) = tool_policies
+            .get(ws_name)
+            .map(|p| apply_tool_policy(cfg, p))
+            .unwrap_or_else(|| (cfg.clone(), Vec::new()));
+        let mut ws_issues =
+            analyze_files_parallel(&ws_files, &eff_cfg, &rules, const_index.as_ref());
+        if !disabled.is_empty() {
+            ws_issues.retain(|i| !disabled.contains(&i.rule_id));
+        }
+        out.extend(ws_issues);
+    }
+    Ok(out)
+}
+
+fn run_deadcode_phase(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    all_files: &[ScannedFile],
+    opts: &AuditOptions,
+    tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+) -> Vec<Issue> {
+    let sym_index = SymbolIndex::build(all_files);
+    let external_refs = harvest_external_refs(root, cfg);
+    let mut merged_dead = cfg.deadcode.clone();
+    let mut disabled_by_ws: HashMap<&str, HashSet<String>> = HashMap::new();
+    for (ws_name, pol) in tool_policies {
+        let (eff, dis) = apply_tool_policy(cfg, pol);
+        for ep in eff.deadcode.entrypoints {
+            if !merged_dead.entrypoints.contains(&ep) {
+                merged_dead.entrypoints.push(ep);
+            }
+        }
+        for dep in eff.deadcode.ignore_deps {
+            if !merged_dead.ignore_deps.contains(&dep) {
+                merged_dead.ignore_deps.push(dep);
+            }
+        }
+        if !dis.is_empty() {
+            disabled_by_ws.insert(ws_name.as_str(), dis.into_iter().collect());
+        }
+    }
+
+    let mut dead_issues = detect_deadcode(all_files, &sym_index, &merged_dead, &external_refs);
+    dead_issues.retain(|i| {
+        let is_disabled = disabled_by_ws
+            .get(i.workspace.as_str())
+            .map(|set| set.contains(&i.rule_id))
+            .unwrap_or(false);
+        !is_disabled && issue_matches_opts(i, opts)
+    });
+    dead_issues
+}
+
+fn has_workspace_duplicate_overrides(
+    cfg: &CodeguardConfig,
+    tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+) -> bool {
+    let is_delegate = cfg.inherit_tool_configs.eq_ignore_ascii_case("delegate");
+    tool_policies.values().any(|p| {
+        (is_delegate && p.native_enforces_duplicate)
+            || p.dup_min_lines.is_some()
+            || p.dup_min_tokens.is_some()
+            || p.dup_mode.is_some()
+            || !p.dup_exclude_paths.is_empty()
+            || !p.ignore_paths.is_empty()
+    })
+}
+
+fn run_duplicate_phase(
+    cfg: &CodeguardConfig,
+    all_files: &[ScannedFile],
+    opts: &AuditOptions,
+    tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+) -> (Vec<codeguard_domain::models::DuplicateGroup>, Vec<Issue>) {
+    let (mut duplicates, mut dup_issues) = if opts.workspace_filter.is_none()
+        && cfg.workspaces.len() > 1
+        && has_workspace_duplicate_overrides(cfg, tool_policies)
+    {
+        let mut by_ws: HashMap<&str, Vec<ScannedFile>> = HashMap::new();
+        for f in all_files {
+            by_ws.entry(f.workspace.as_str()).or_default().push(f.clone());
+        }
+        let mut all_groups = Vec::new();
+        let mut all_issues = Vec::new();
+        for (ws_name, ws_files) in by_ws {
+            let eff_dup = tool_policies
+                .get(ws_name)
+                .map(|p| apply_tool_policy(cfg, p).0.duplicate)
+                .unwrap_or_else(|| cfg.duplicate.clone());
+            let (g, i) = detect_duplicates(&ws_files, &eff_dup);
+            all_groups.extend(g);
+            all_issues.extend(i);
+        }
+        (all_groups, all_issues)
+    } else {
+        let mut eff_dup = cfg.duplicate.clone();
+        if let Some(ws_f) = opts.workspace_filter {
+            if let Some(pol) = tool_policies.get(ws_f) {
+                eff_dup = apply_tool_policy(cfg, pol).0.duplicate;
+            }
+        } else if let Some(pol) = tool_policies.values().next() {
+            eff_dup = apply_tool_policy(cfg, pol).0.duplicate;
+        }
+        detect_duplicates(all_files, &eff_dup)
+    };
+
+    dup_issues.retain(|i| issue_matches_opts(i, opts));
+    if let Some(pf) = opts.path_filter {
+        duplicates.retain(|g| g.locations.iter().any(|l| l.file.contains(pf)));
+    }
+    if let Some(only) = opts.only_files {
+        duplicates.retain(|g| g.locations.iter().any(|l| only.contains(&l.file)));
+    }
+    (duplicates, dup_issues)
 }

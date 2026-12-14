@@ -95,6 +95,7 @@ pub fn auto_detect(root: &Path) -> CodeguardConfig {
     CodeguardConfig {
         version: 1,
         mode: "ratchet".into(),
+        inherit_tool_configs: "sync".into(),
         baseline: default_baseline_path(),
         workspaces,
         rules: RulesConfig::default(),

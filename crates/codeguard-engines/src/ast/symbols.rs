@@ -288,15 +288,98 @@ fn extract_ts_js_ast(
                 collect_ts_imports(child, src, line, &stmt_text, &mut out.imports);
             }
             "export_statement" => {
+                let has_source = child.child_by_field_name("source").is_some();
                 let mut ec = child.walk();
                 for inner in child.children(&mut ec) {
-                    extract_ts_decl(inner, src, ctx, true, out);
+                    if inner.kind() == "export_clause" {
+                        collect_ts_export_clause(inner, src, ctx, has_source, out);
+                    } else {
+                        extract_ts_decl(inner, src, ctx, true, out);
+                    }
                 }
             }
             "function_declaration" => {
                 extract_ts_decl(child, src, ctx, false, out);
             }
+            "lexical_declaration" | "variable_declaration" => {
+                collect_ts_private_arrow_fns(child, src, ctx.line_offset, out);
+            }
             _ => {}
+        }
+    }
+}
+
+fn collect_ts_export_clause(
+    clause: Node,
+    src: &[u8],
+    ctx: &AstExtractCtx<'_>,
+    is_reexport: bool,
+    out: &mut FileAstAnalysis,
+) {
+    let mut c = clause.walk();
+    for ch in clause.children(&mut c) {
+        if ch.kind() == "export_specifier" {
+            let exported = ch
+                .child_by_field_name("alias")
+                .or_else(|| ch.child_by_field_name("name"));
+            if let Some(id_node) = exported {
+                let name = node_text(id_node, src).trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let line = ch.start_position().row + 1 + ctx.line_offset;
+                let kind = if is_reexport {
+                    "re-export".to_string()
+                } else {
+                    out.private_decls.retain(|d| d.name != name);
+                    classify_ts_kind(&name, "export", ctx.rel_path)
+                };
+                out.exported_symbols.push(SymbolInfo {
+                    name,
+                    kind,
+                    workspace: ctx.workspace.to_string(),
+                    language: ctx.lang.to_string(),
+                    file: ctx.rel_path.to_string(),
+                    line,
+                    signature: first_line_sig(clause, src),
+                    usage_count: 0,
+                    is_exported: true,
+                });
+            }
+        }
+    }
+}
+
+fn collect_ts_private_arrow_fns(
+    decl: Node,
+    src: &[u8],
+    line_offset: usize,
+    out: &mut FileAstAnalysis,
+) {
+    let mut c = decl.walk();
+    for ch in decl.children(&mut c) {
+        if ch.kind() != "variable_declarator" {
+            continue;
+        }
+        let is_fn_val = ch
+            .child_by_field_name("value")
+            .map(|v| matches!(v.kind(), "arrow_function" | "function_expression"))
+            .unwrap_or(false);
+        if !is_fn_val {
+            continue;
+        }
+        if let Some(n) = ch.child_by_field_name("name") {
+            if n.kind() == "identifier" {
+                let name = node_text(n, src).trim().to_string();
+                if !name.is_empty() && !name.starts_with('_') {
+                    out.private_decls.push(LocalDecl {
+                        name,
+                        kind: "arrow fn".into(),
+                        line: ch.start_position().row + 1 + line_offset,
+                        signature: first_line_sig(decl, src),
+                    });
+                }
+            }
         }
     }
 }
@@ -522,18 +605,31 @@ fn extract_csharp_ast(
             "method_declaration" => {
                 let mods = collect_cs_modifiers(node, src);
                 let has_attr = has_cs_attribute(node);
-                if mods.contains(&"private")
-                    && !mods.contains(&"override")
-                    && !has_attr
-                {
-                    if let Some(n) = node.child_by_field_name("name") {
-                        let name = node_text(n, src).to_string();
-                        if name.len() >= 3 && !matches!(name.as_str(), "Dispose" | "Main") {
+                if let Some(n) = node.child_by_field_name("name") {
+                    let name = node_text(n, src).to_string();
+                    if name.len() >= 3 && !matches!(name.as_str(), "Dispose" | "Main" | "ToString" | "Equals" | "GetHashCode") {
+                        if mods.contains(&"private") && !mods.contains(&"override") && !has_attr {
                             out.private_decls.push(LocalDecl {
                                 name,
                                 kind: "private method".into(),
                                 line,
                                 signature: first_line_sig(node, src),
+                            });
+                        } else if mods.contains(&"public")
+                            && mods.contains(&"static")
+                            && !mods.contains(&"override")
+                            && !has_attr
+                        {
+                            out.exported_symbols.push(SymbolInfo {
+                                name,
+                                kind: "static method".into(),
+                                workspace: workspace.to_string(),
+                                language: "cs".to_string(),
+                                file: rel_path.to_string(),
+                                line,
+                                signature: first_line_sig(node, src),
+                                usage_count: 0,
+                                is_exported: true,
                             });
                         }
                     }
@@ -587,6 +683,11 @@ fn extract_python_ast(
         let Some(node) = target else { continue };
         let line = node.start_position().row + 1 + line_offset;
 
+        if matches!(node.kind(), "import_statement" | "import_from_statement") {
+            collect_python_imports(node, src, line, &mut out.imports);
+            continue;
+        }
+
         if matches!(node.kind(), "function_definition" | "class_definition") {
             if let Some(n) = node.child_by_field_name("name") {
                 let name = node_text(n, src).to_string();
@@ -612,6 +713,58 @@ fn extract_python_ast(
                     });
                 }
             }
+        }
+    }
+}
+
+fn collect_python_imports(
+    node: Node,
+    src: &[u8],
+    line: usize,
+    imports: &mut Vec<ImportBinding>,
+) {
+    let sig = first_line_sig(node, src);
+    if sig.contains("__future__") {
+        return;
+    }
+    let mod_id = node.child_by_field_name("module_name").map(|m| m.id());
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        if Some(ch.id()) == mod_id {
+            continue;
+        }
+        match ch.kind() {
+            "aliased_import" => {
+                let bound = ch
+                    .child_by_field_name("alias")
+                    .or_else(|| ch.child_by_field_name("name"));
+                if let Some(n) = bound {
+                    let name = node_text(n, src).trim();
+                    if !name.is_empty() && !name.starts_with('_') && !name.contains('.') {
+                        imports.push(ImportBinding {
+                            name: name.to_string(),
+                            line,
+                            snippet: sig.clone(),
+                        });
+                    }
+                }
+            }
+            "dotted_name" => {
+                let raw = node_text(ch, src).trim();
+                let bound = if node.kind() == "import_statement" {
+                    raw.split('.').next().unwrap_or("")
+                } else {
+                    raw
+                };
+                if !bound.is_empty() && !bound.starts_with('_') {
+                    imports.push(ImportBinding {
+                        name: bound.to_string(),
+                        line,
+                        snippet: sig.clone(),
+                    });
+                }
+            }
+            _ => {}
         }
     }
 }

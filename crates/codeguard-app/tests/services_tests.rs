@@ -5,6 +5,7 @@ use codeguard_app::navigation_service::NavigationService;
 use codeguard_app::session_cache::WorkspaceSession;
 use codeguard_domain::config::*;
 use codeguard_domain::models::*;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -244,4 +245,73 @@ fn governance_audit_context_and_navigation_services_end_to_end() {
         ),
         PreEditVerdict::Allow
     ));
+}
+
+#[test]
+fn multi_workspace_tool_policies_stay_isolated_in_deadcode_and_duplicate() {
+    let tmp = TempRepo::new("multi_ws_policy");
+    let r = tmp.path();
+    fs::create_dir_all(r.join("fe/src")).unwrap();
+    fs::create_dir_all(r.join("be")).unwrap();
+
+    // Workspace 1 (fe): has unused import AND its own .jscpd.json (high minLines=50)
+    fs::write(r.join("fe/package.json"), r#"{"name":"fe"}"#).unwrap();
+    fs::write(r.join("fe/.jscpd.json"), r#"{"minLines": 50, "minTokens": 200}"#).unwrap();
+    fs::write(
+        r.join("fe/src/main.ts"),
+        "import { unusedThing } from './helper';\nexport const ok = 1;\n",
+    )
+    .unwrap();
+    fs::write(r.join("fe/src/helper.ts"), "export const unusedThing = 2;\n").unwrap();
+
+    // Workspace 2 (be): disables ast.unused-import via .editorconfig IDE0005=none
+    fs::write(r.join("be/Demo.csproj"), "<Project />").unwrap();
+    fs::write(
+        r.join("be/.editorconfig"),
+        "[*.cs]\ndotnet_diagnostic.IDE0005.severity = none\n",
+    )
+    .unwrap();
+    fs::write(r.join("be/Program.cs"), "public class Program { static void Main() {} }\n").unwrap();
+
+    let mut cfg = GovernanceService::load_config(r).unwrap();
+    cfg.workspaces = vec![
+        codeguard_domain::config::WorkspaceConfig {
+            name: "fe".into(),
+            root: "fe".into(),
+            stack: "js-ts".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+        codeguard_domain::config::WorkspaceConfig {
+            name: "be".into(),
+            root: "be".into(),
+            stack: "dotnet".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+    ];
+
+    let rep = AuditService::audit_repo(
+        r,
+        &cfg,
+        &AuditOptions {
+            category_filter: Some("deadcode"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep.issues
+            .iter()
+            .any(|i| i.workspace == "fe" && i.rule_id == "ast.unused-import"),
+        "BE .editorconfig disabling IDE0005 must NOT silence ast.unused-import in FE ([M2])"
+    );
 }

@@ -9,6 +9,10 @@ pub struct CodeguardConfig {
     pub version: u32,
     #[serde(default = "default_mode")]
     pub mode: String, // "ratchet" | "strict"
+    /// Inherit thresholds/ignores from ESLint, Biome, Ruff, Clippy, GolangCI, jscpd, knip, .editorconfig:
+    /// "sync" (default) | "delegate" | "off"
+    #[serde(default = "default_inherit_tool_configs")]
+    pub inherit_tool_configs: String,
     #[serde(default = "default_baseline_path")]
     pub baseline: String,
     #[serde(default)]
@@ -93,6 +97,9 @@ pub struct ComplexityConfig {
     pub max_fn_lines: usize,
     #[serde(default = "default_max_params")]
     pub max_params: usize,
+    /// Optional max lines per file (inherited from ESLint `max-lines` or configured explicitly).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_file_lines: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_paths: Vec<String>,
     #[serde(default = "default_error_severity")]
@@ -107,6 +114,7 @@ impl Default for ComplexityConfig {
             max_nesting: default_max_nesting(),
             max_fn_lines: default_max_fn_lines(),
             max_params: default_max_params(),
+            max_file_lines: None,
             exclude_paths: Vec::new(),
             severity: default_error_severity(),
         }
@@ -277,10 +285,15 @@ impl Default for RulesConfig {
 pub struct DuplicateConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Clone matching mode: "strict" (exact tokens) | "mild" (alpha-renamed vars & literals, Type-2) | "weak" (all ids/literals normalized).
+    #[serde(default = "default_duplicate_mode")]
+    pub mode: String,
     #[serde(default = "default_min_lines")]
     pub min_lines: usize,
     #[serde(default = "default_min_tokens")]
     pub min_tokens: usize,
+    #[serde(default = "default_true")]
+    pub skip_vue_template: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_paths: Vec<String>,
 }
@@ -289,8 +302,10 @@ impl Default for DuplicateConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            mode: default_duplicate_mode(),
             min_lines: default_min_lines(),
             min_tokens: default_min_tokens(),
+            skip_vue_template: true,
             exclude_paths: Vec::new(),
         }
     }
@@ -306,6 +321,17 @@ pub struct DeadcodeConfig {
     pub check_unused_exports: bool,
     #[serde(default = "default_true")]
     pub check_commented_blocks: bool,
+    #[serde(default = "default_true")]
+    pub production_only: bool,
+    #[serde(default)]
+    pub check_unused_types: bool,
+    /// Flag exported JS/TS/Py symbols that are only used inside their own file (suggests removing `export`).
+    #[serde(default)]
+    pub check_unnecessary_exports: bool,
+    #[serde(default = "default_true")]
+    pub check_unused_deps: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_deps: Vec<String>,
     #[serde(default = "default_commented_min_lines")]
     pub commented_min_lines: usize,
     #[serde(default)]
@@ -319,6 +345,11 @@ impl Default for DeadcodeConfig {
             check_orphan_files: true,
             check_unused_exports: true,
             check_commented_blocks: true,
+            production_only: true,
+            check_unused_types: false,
+            check_unnecessary_exports: false,
+            check_unused_deps: true,
+            ignore_deps: Vec::new(),
             commented_min_lines: default_commented_min_lines(),
             entrypoints: default_entrypoints(),
         }
@@ -360,11 +391,17 @@ fn default_version() -> u32 {
 fn default_mode() -> String {
     "ratchet".to_string()
 }
+fn default_inherit_tool_configs() -> String {
+    "sync".to_string()
+}
 fn default_custom_rules_dir() -> String {
     ".codeguard/rules".to_string()
 }
 fn default_true() -> bool {
     true
+}
+fn default_duplicate_mode() -> String {
+    "mild".to_string()
 }
 fn default_min_lines() -> usize {
     8
@@ -428,6 +465,11 @@ pub fn default_entrypoints() -> Vec<String> {
         "**/asgi.py".into(),
         "**/conftest.py".into(),
         "**/artisan".into(),
+        "**/cmd/**".into(),
+        "**/Console/Commands/**".into(),
+        "**/Jobs/**".into(),
+        "**/Listeners/**".into(),
+        "**/Providers/**".into(),
         "**/*.routes.*".into(),
         "**/router/**".into(),
         "**/views/**".into(),
@@ -437,7 +479,9 @@ pub fn default_entrypoints() -> Vec<String> {
         "**/*.spec.*".into(),
         "**/*.test.*".into(),
         "**/*.stories.*".into(),
+        "**/.storybook/**".into(),
         "**/__tests__/**".into(),
+        "**/test/**".into(),
         "**/tests/**".into(),
         "**/Tests/**".into(),
     ]
@@ -482,7 +526,11 @@ pub fn is_test_path(rel: &str) -> bool {
     low.contains(".spec.")
         || low.contains(".test.")
         || low.contains("/__tests__/")
+        || low.starts_with("__tests__/")
         || low.contains("/tests/")
+        || low.starts_with("tests/")
+        || low.contains("/test/")
+        || low.starts_with("test/")
         || low.ends_with("tests.cs")
         || low.ends_with("test.cs")
         || low.ends_with("_test.py")

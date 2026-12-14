@@ -4,7 +4,8 @@ Single-binary, plug-and-play **MCP Server + Hook CLI** written in Rust for multi
 
 ## Why?
 - **Cold-start ~5–15ms** for IDE hooks (`pre-edit` / `post-edit`), zero runtime dependencies (`node_modules` / Python not required).
-- **Multi-language built-in engines:** Declarative YAML Hardcode/Convention Scanner, **Template Blueprints** (`required_patterns`, `forbidden_patterns`, `max_lines`, `golden_file`), **Tree-sitter AST Architecture Boundaries** (`forbid_imports`), **File & AST Symbol Naming Conventions**, **Complexity Ratchet** (`max_cc`, `max_nesting`, `max_fn_lines`, `max_params`), **Anti-Test-Gaming Guard** (blocks `.skip`/`.only`/`Skip=`/`#[ignore]`), AST Symbol Reuse Index, Dead Code Detector, DTO-aware Duplicate Detector.
+- **Multi-language built-in engines (7 Tree-sitter grammars):** Declarative YAML Hardcode/Convention Scanner, **Template Blueprints** (`required_patterns`, `forbidden_patterns`, `max_lines`, `golden_file`), **Tree-sitter AST Architecture Boundaries** (`forbid_imports`), **File & AST Symbol Naming Conventions**, **Complexity Ratchet** (`max_cc`, `max_nesting`, `max_fn_lines`, `max_params`, `max_file_lines`), **Anti-Test-Gaming Guard**, **Symbol-level Module Import Graph Deadcode** (dead islands, facade re-exports, unused/unlisted npm deps, C# partial-class & static methods, Docker/CI/manifest entrypoint harvester), and **Baker Token-Stream Duplicate Detector** (`strict` / `mild` / `weak`, function-boundary isolated).
+- **Native Linter & Tool Config Inheritance (`inherit_tool_configs: sync | delegate | off`):** Automatically inherits thresholds, disables (`"off"`), and ignore patterns from **ESLint** (`.eslintrc.*`, `eslint.config.*`, `.eslintignore`, plus `codeguard sync-config` cache via `eslint --print-config`), **Biome**, **`.jscpd.json`**, **`knip.json`**, **Ruff/Flake8**, **Clippy**, **GolangCI**, and **`.editorconfig`** — plus custom external linters via `extra_checks` (`--deep`).
 - **Brownfield Ratchet Mode:** Snapshot existing legacy debt into `.codeguard/baseline.json` so you block **100% of NEW hardcode/bypass/deadcode** without breaking ongoing feature work.
 - **Universal Plug-and-Play:** 1 binary → MCP over `stdio` (Cursor, Claude Code, Antigravity, VS Code, Windsurf, Codex CLI) + thin 1-line hook shims.
 
@@ -35,17 +36,20 @@ cargo install --path .
 codeguard init --antigravity --with-git-hook
 # (If a GUI IDE does not inherit ~/.cargo/bin in PATH, pass --absolute-paths for local use only)
 
-# 2. Inspect current hardcode / deadcode / duplicate debt visually
+# 2. (Optional) Sync dynamic ESLint presets (extends / node_modules) into local cache
+codeguard sync-config
+
+# 3. Inspect current hardcode / deadcode / duplicate debt visually
 codeguard audit --format md
 
-# 3. Lock current debt into Baseline (enables Ratchet mode)
+# 4. Lock current debt into Baseline (enables Ratchet mode)
 codeguard baseline
 
-# 4. Daily check (git diff only)
+# 5. Daily check (git diff only)
 codeguard check
-codeguard check --deep   # includes vue-tsc / dotnet build / stack linters
+codeguard check --deep   # runs external linters / compilers in extra_checks
 
-# 5. Search reusable symbols before writing new code
+# 6. Search reusable symbols before writing new code
 codeguard reuse Permission
 ```
 
@@ -67,8 +71,8 @@ codeguard reuse Permission
 CodeGuard follows a compile-time enforced Hexagonal / Layered Workspace architecture (`crates/*` + root binary):
 
 - `crates/codeguard-domain` — Pure data models, config schemas, path/glob/fingerprint utilities, and analyzer traits (zero I/O).
-- `crates/codeguard-infra` — Data access & system I/O (`config_repo`, `baseline_repo`, `rule_repo`, `source_loader`, `git_client`, `shell_runner`, `init_writer`).
-- `crates/codeguard-engines` — Pure in-memory static analysis engines (`parser`, `ast/{symbols,outline,references,fallback,complexity}`, `rules`, `constants`, `templates`, `naming`, `deadcode`, `duplicate`, `ratchet`, unified `pipeline`).
+- `crates/codeguard-infra` — Data access & system I/O (`config_repo`, `baseline_repo`, `rule_repo`, `source_loader`, `entrypoint_harvester`, `tool_config_loader`, `git_client`, `shell_runner`, `init_writer`).
+- `crates/codeguard-engines` — Pure in-memory static analysis engines (`parser`, `ast/{symbols,outline,references,fallback,complexity}`, `import_graph`, `rules`, `constants`, `templates`, `naming`, `deadcode`, `duplicate`, `ratchet`, unified `pipeline`).
 - `crates/codeguard-app` — Application Services (`AuditService`, `ContextService`, `NavigationService`, `GovernanceService`, `WorkspaceSession`).
 - `src/` (root `codeguard` binary) — Thin driving interfaces (`cli`, `mcp`, `hooks`, `formatters`) depending strictly on `codeguard-app` + `codeguard-domain`.
 

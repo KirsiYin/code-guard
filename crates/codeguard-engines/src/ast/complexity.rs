@@ -300,6 +300,39 @@ fn measure_body_complexity(
     }
 }
 
+fn check_file_max_lines(file: &ScannedFile, cfg: &ComplexityConfig) -> Option<Issue> {
+    let max_file = cfg.max_file_lines?;
+    if max_file == 0 || codeguard_domain::config::is_test_path(&file.rel_path) {
+        return None;
+    }
+    let total_lines = file.content.lines().count();
+    if total_lines <= max_file {
+        return None;
+    }
+    let rule_id = "ast.file-max-lines";
+    let fp = fingerprint(rule_id, &file.rel_path, "file-lines");
+    Some(Issue {
+        id: format!("{}:{}:1", rule_id, file.rel_path),
+        rule_id: rule_id.into(),
+        category: Category::Convention,
+        severity: cfg.severity,
+        workspace: file.workspace.clone(),
+        file: file.rel_path.clone(),
+        line: 1,
+        message: format!(
+            "File `{}` has {} lines, exceeding max_file_lines budget ({}).",
+            file.rel_path, total_lines, max_file
+        ),
+        snippet: Some(format!("{} lines > max_file_lines={}", total_lines, max_file)),
+        reuse_hint: Some(
+            "Split this file into smaller single-responsibility modules/composables/services."
+                .into(),
+        ),
+        fingerprint: fp,
+        in_baseline: false,
+    })
+}
+
 /// Enforce configurable function complexity budgets (Complexity Ratchet).
 pub fn check_file_complexity_issues(
     file: &ScannedFile,
@@ -315,6 +348,10 @@ pub fn check_file_complexity_issues(
     }
 
     let mut issues = Vec::new();
+    if let Some(file_issue) = check_file_max_lines(file, cfg) {
+        issues.push(file_issue);
+    }
+
     for f in analyze_file_complexity(file) {
         let mut breaches = Vec::new();
         if f.cyclomatic > cfg.max_cc {
@@ -411,6 +448,7 @@ export function heavy(a: number, b: number, c: number, d: number) {
             max_nesting: 3,
             max_fn_lines: 50,
             max_params: 3,
+            max_file_lines: None,
             exclude_paths: vec![],
             severity: Severity::Error,
         };
