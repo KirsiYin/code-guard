@@ -1,0 +1,118 @@
+use crate::ast::{analyze_file_ast, FileAstAnalysis};
+use crate::models::SymbolInfo;
+use crate::scanner::ScannedFile;
+use rayon::prelude::*;
+use std::collections::HashMap;
+
+pub struct SymbolIndex {
+    pub symbols: Vec<SymbolInfo>,
+    pub analyses: Vec<FileAstAnalysis>,
+}
+
+impl SymbolIndex {
+    pub fn build(files: &[ScannedFile]) -> Self {
+        // Parse every file once in parallel using Tree-sitter AST
+        let analyses: Vec<FileAstAnalysis> = files.par_iter().map(analyze_file_ast).collect();
+
+        // Build inverted map: identifier -> list of files where that AST identifier appears
+        let mut ident_files: HashMap<&str, Vec<&str>> = HashMap::new();
+        for a in &analyses {
+            for ident in a.ident_counts.keys() {
+                ident_files
+                    .entry(ident.as_str())
+                    .or_default()
+                    .push(a.rel_path.as_str());
+            }
+        }
+
+        let mut symbols: Vec<SymbolInfo> = Vec::new();
+        for a in &analyses {
+            for sym in &a.exported_symbols {
+                let mut s = sym.clone();
+                if let Some(paths) = ident_files.get(s.name.as_str()) {
+                    s.usage_count = paths.iter().filter(|&&p| p != s.file).count();
+                }
+                symbols.push(s);
+            }
+        }
+
+        symbols.sort_by(|a, b| {
+            b.usage_count
+                .cmp(&a.usage_count)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        Self { symbols, analyses }
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        workspace: Option<&str>,
+        limit: usize,
+    ) -> Vec<&SymbolInfo> {
+        let q = query.trim().to_lowercase();
+        let q_tokens: Vec<&str> = q
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let mut scored: Vec<(i32, &SymbolInfo)> = self
+            .symbols
+            .iter()
+            .filter(|s| {
+                if let Some(k) = kind {
+                    if !k.is_empty() && k != "all" && !s.kind.eq_ignore_ascii_case(k) {
+                        return false;
+                    }
+                }
+                if let Some(ws) = workspace {
+                    if !ws.is_empty() && ws != "all" && !s.workspace.eq_ignore_ascii_case(ws) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .filter_map(|s| {
+                if q.is_empty() {
+                    return Some((s.usage_count as i32, s));
+                }
+                let name_l = s.name.to_lowercase();
+                let file_l = s.file.to_lowercase();
+                let sig_l = s.signature.to_lowercase();
+
+                let mut score = 0i32;
+                if name_l == q {
+                    score += 100;
+                } else if name_l.starts_with(&q) {
+                    score += 60;
+                } else if name_l.contains(&q) {
+                    score += 40;
+                }
+
+                for tok in &q_tokens {
+                    if name_l.contains(tok) {
+                        score += 20;
+                    } else if file_l.contains(tok) {
+                        score += 12;
+                    } else if sig_l.contains(tok) {
+                        score += 8;
+                    }
+                }
+
+                if score == 0 {
+                    return None;
+                }
+                score += (s.usage_count.min(20)) as i32;
+                Some((score, s))
+            })
+            .collect();
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.usage_count.cmp(&a.1.usage_count))
+        });
+        scored.into_iter().take(limit).map(|(_, s)| s).collect()
+    }
+}
