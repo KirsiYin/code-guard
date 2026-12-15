@@ -202,10 +202,10 @@ fn walk_fallbacks(node: Node, in_catch: bool, ctx: &mut FallbackCtx) {
 
 fn has_operator_token(node: Node, src: &[u8], op: &str) -> bool {
     let mut c = node.walk();
-    let found = node
+    
+    node
         .children(&mut c)
-        .any(|ch| !ch.is_named() && node_text(ch, src).trim() == op);
-    found
+        .any(|ch| !ch.is_named() && node_text(ch, src).trim() == op)
 }
 
 fn last_named_child(node: Node) -> Option<Node> {

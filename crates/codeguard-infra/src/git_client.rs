@@ -47,7 +47,7 @@ pub fn compute_workspace_git_signature(root: &Path) -> String {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let len = meta.map(|m| m.len()).unwrap_or(0);
-            format!("{}:{}:{}", rel, mtime, len)
+            format!("{rel}:{mtime}:{len}")
         })
         .collect();
     sig_parts.sort();

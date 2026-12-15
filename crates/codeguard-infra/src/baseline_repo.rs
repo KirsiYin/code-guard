@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::error::{InfraError, Result};
 use codeguard_domain::models::{BaselineEntry, BaselineFile, Issue};
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,6 +42,9 @@ pub fn save_baseline(path: &Path, issues: &[Issue]) -> Result<BaselineFile> {
     };
 
     let json = serde_json::to_string_pretty(&baseline)?;
-    fs::write(path, json).with_context(|| format!("Failed to write baseline {}", path.display()))?;
+    fs::write(path, json).map_err(|source| InfraError::WriteFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
     Ok(baseline)
 }

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::error::Result;
 use codeguard_domain::config::CodeguardConfig;
 use std::env;
 use std::fs;
@@ -248,7 +248,7 @@ fn write_git_pre_commit_hook(
     fs::create_dir_all(&githooks_dir)?;
     let hook_file = githooks_dir.join("codeguard-pre-commit.sh");
     let script = if absolute_paths {
-        format!("#!/usr/bin/env sh\nset -e\n\"{}\" hook pre-commit\n", bin_cmd)
+        format!("#!/usr/bin/env sh\nset -e\n\"{bin_cmd}\" hook pre-commit\n")
     } else {
         "#!/usr/bin/env sh\nset -e\nexport PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:$PATH\"\ncodeguard hook pre-commit\n"
             .to_string()
@@ -283,14 +283,14 @@ pub fn write_init_artifacts(
         "codeguard".to_string()
     };
     let hook_bin = if bin_cmd.contains(' ') {
-        format!("\"{}\"", bin_cmd)
+        format!("\"{bin_cmd}\"")
     } else {
         bin_cmd.clone()
     };
 
     let cfg_path = root.join(".codeguard.yml");
     if !cfg_path.exists() {
-        fs::write(&cfg_path, serde_yaml::to_string(cfg)?)?;
+        fs::write(&cfg_path, yaml_serde::to_string(cfg)?)?;
         actions.push("Created .codeguard.yml (auto-detected workspaces & stacks)".to_string());
     } else {
         actions.push("Kept existing .codeguard.yml".to_string());
@@ -310,7 +310,7 @@ pub fn write_init_artifacts(
 
     let mut summary = String::from("CodeGuard initialized successfully:\n");
     for a in actions {
-        summary.push_str(&format!("- {}\n", a));
+        summary.push_str(&format!("- {a}\n"));
     }
     summary.push_str("\nDetected workspaces:\n");
     for w in &cfg.workspaces {

@@ -6,13 +6,23 @@ members = [
     "crates/codeguard-engines",
     "crates/codeguard-app",
 ]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
-version = "0.11.0"
-edition = "2021"
+version = "0.12.0"
+edition = "2024"
+rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/KirsiYin/code-guard"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_imports = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+redundant_clone = "warn"
+uninlined_format_args = "warn"
 
 [workspace.dependencies]
 anyhow = "1.0"
@@ -24,8 +34,8 @@ rayon = "1.10"
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_yaml = "0.9"
 sha2 = "0.10"
+thiserror = "2.0"
 tree-sitter = "0.25"
 tree-sitter-c-sharp = "0.23"
 tree-sitter-go = "0.23"
@@ -34,6 +44,7 @@ tree-sitter-php = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-rust = "0.23"
 tree-sitter-typescript = "0.23"
+yaml_serde = "0.10"
 codeguard-domain = { path = "crates/codeguard-domain" }
 codeguard-infra = { path = "crates/codeguard-infra" }
 codeguard-engines = { path = "crates/codeguard-engines" }
@@ -43,12 +54,16 @@ codeguard-app = { path = "crates/codeguard-app" }
 name = "codeguard"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 readme = "README.md"
 repository.workspace = true
 description = "Plug-and-play multi-IDE, multi-stack Rust MCP server & hook runner powered by Tree-sitter AST"
 keywords = ["mcp", "tree-sitter", "linter", "code-quality", "static-analysis"]
 categories = ["development-tools"]
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "codeguard"

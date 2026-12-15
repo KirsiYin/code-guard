@@ -8,12 +8,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::{Language, Node, Parser};
 
+type DirSummaryEntry = (String, String, usize);
+type DirSummaryMap = HashMap<(String, String), Vec<DirSummaryEntry>>;
+
 #[derive(Debug, Clone, Default)]
 pub struct ConstantIndex {
     /// Key: (workspace_name, literal_value) -> definitions
     by_value: HashMap<(String, String), Vec<ConstantDef>>,
     /// Key: (workspace_name, dir) -> sorted distinct owner class/file summaries for `codeguard_context`
-    by_dir: HashMap<(String, String), Vec<(String, String, usize)>>,
+    by_dir: DirSummaryMap,
     pub total_defs: usize,
 }
 
@@ -304,7 +307,7 @@ fn append_magic_literal_issues(
                 .map(|l| truncate_str(l.trim(), 120))
                 .unwrap_or_else(|| val.clone());
             let rule_id = "ast.magic-domain-literal";
-            let fp = fingerprint(rule_id, &file.rel_path, &format!("{}|{}", val, snip));
+            let fp = fingerprint(rule_id, &file.rel_path, &format!("{val}|{snip}"));
             issues.push(Issue {
                 id: format!("{}:{}:{}", rule_id, file.rel_path, hit.line),
                 rule_id: rule_id.into(),
@@ -320,8 +323,7 @@ fn append_magic_literal_issues(
                 ),
                 snippet: Some(snip),
                 reuse_hint: Some(format!(
-                    "Define a constant/enum for \"{}\" in a shared *Codes / *Constants / *Enums module.",
-                    val
+                    "Define a constant/enum for \"{val}\" in a shared *Codes / *Constants / *Enums module."
                 )),
                 fingerprint: fp,
                 in_baseline: false,
@@ -857,7 +859,7 @@ fn extract_csharp_constants(
             let val = &cap[2];
             if is_domain_literal_candidate(val, ignored) {
                 let qname = if let Some((owner, _, _)) = owner_stack.last() {
-                    format!("{}.{}", owner, name)
+                    format!("{owner}.{name}")
                 } else {
                     name.to_string()
                 };
@@ -1032,7 +1034,7 @@ fn extract_python_constants(
                 let qname = if indent > 0 {
                     current_class
                         .as_ref()
-                        .map(|c| format!("{}.{}", c, name))
+                        .map(|c| format!("{c}.{name}"))
                         .unwrap_or_else(|| name.to_string())
                 } else {
                     name.to_string()
@@ -1179,7 +1181,7 @@ public class InventoryService {
 "#,
         );
         let cfg = ConstantsConfig::enabled_default();
-        let idx = ConstantIndex::build(&[codes.clone(), svc.clone()], &cfg);
+        let idx = ConstantIndex::build(&[codes, svc.clone()], &cfg);
         let issues = check_file_constants(&svc, &idx, &cfg);
 
         assert!(issues.iter().any(|i| i.rule_id == "ast.known-constant-literal" && i.message.contains("InvWorkshopScopes.All")));
@@ -1210,7 +1212,7 @@ public class InventoryService {
 "#,
         );
         let cfg = ConstantsConfig::enabled_default();
-        let idx = ConstantIndex::build(&[empties.clone()], &cfg);
+        let idx = ConstantIndex::build(std::slice::from_ref(&empties), &cfg);
         let issues = check_file_constants(&empties, &idx, &cfg);
 
         assert!(issues.iter().any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"NEW\"")));
@@ -1242,7 +1244,7 @@ export function isReady(status: string) {
 "#,
         );
         let cfg = ConstantsConfig::enabled_default();
-        let idx = ConstantIndex::build(&[enums.clone(), view.clone()], &cfg);
+        let idx = ConstantIndex::build(&[enums, view.clone()], &cfg);
         let issues = check_file_constants(&view, &idx, &cfg);
 
         assert_eq!(issues.len(), 1);

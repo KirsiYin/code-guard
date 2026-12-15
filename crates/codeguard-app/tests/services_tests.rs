@@ -7,7 +7,7 @@ use codeguard_domain::config::*;
 use codeguard_domain::models::*;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,7 +38,7 @@ impl Drop for TempRepo {
     }
 }
 
-fn seed_sample_repo(r: &PathBuf) {
+fn seed_sample_repo(r: &Path) {
     fs::create_dir_all(r.join("src/Api/Controllers")).unwrap();
     fs::create_dir_all(r.join("src/Application/Services")).unwrap();
     fs::create_dir_all(r.join("src/Constants")).unwrap();
@@ -125,11 +125,9 @@ fn governance_audit_context_and_navigation_services_end_to_end() {
     )
     .unwrap();
     assert_eq!(ctx["matched_templates"].as_array().unwrap().len(), 1);
-    assert!(ctx["matched_templates"][0]["golden_template"]["outline"]
+    assert!(!ctx["matched_templates"][0]["golden_template"]["outline"]
         .as_array()
-        .unwrap()
-        .len()
-        >= 1);
+        .unwrap().is_empty());
     assert!(ctx["related_reusable_symbols"]
         .as_array()
         .unwrap()

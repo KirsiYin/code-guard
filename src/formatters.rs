@@ -45,7 +45,7 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
         out.push_str("\n## 2. Top Vi Phạm Phổ Biến Nhất\n\n");
         out.push_str("| Rule ID | Số lượng |\n|---|---:|\n");
         for (rule, count) in report.top_rules.iter().take(12) {
-            out.push_str(&format!("| `{}` | {} |\n", rule, count));
+            out.push_str(&format!("| `{rule}` | {count} |\n"));
         }
     }
 
@@ -86,7 +86,7 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
                 out.push_str(&format!("  - Code: `{}`\n", snip.replace('`', "'")));
             }
             if let Some(ref hint) = item.reuse_hint {
-                out.push_str(&format!("  - Gợi ý: {}\n", hint));
+                out.push_str(&format!("  - Gợi ý: {hint}\n"));
             }
         }
         if items.len() > max_items_per_cat {
@@ -226,7 +226,7 @@ pub fn format_complexity_markdown(res: &ComplexityReportResult, top: usize) -> S
             f.grade, full_name, f.file, f.start_line, f.end_line
         ));
         for s in &f.suggestions {
-            md.push_str(&format!("  - {}\n", s));
+            md.push_str(&format!("  - {s}\n"));
         }
     }
     md

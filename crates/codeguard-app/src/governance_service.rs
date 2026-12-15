@@ -28,12 +28,12 @@ pub struct GovernanceService;
 
 impl GovernanceService {
     pub fn load_config(root: &Path) -> Result<CodeguardConfig> {
-        load_or_detect(root)
+        Ok(load_or_detect(root)?)
     }
 
     pub fn read_config_yaml(root: &Path) -> Result<String> {
         let cfg = load_or_detect(root)?;
-        Ok(serde_yaml::to_string(&cfg)?)
+        Ok(yaml_serde::to_string(&cfg)?)
     }
 
     pub fn init(
@@ -44,19 +44,19 @@ impl GovernanceService {
         absolute_paths: bool,
     ) -> Result<String> {
         let cfg = auto_detect(root);
-        write_init_artifacts(
+        Ok(write_init_artifacts(
             root,
             &cfg,
             with_git_hook,
             with_antigravity,
             presets,
             absolute_paths,
-        )
+        )?)
     }
 
     pub fn sync_tool_configs(root: &Path) -> Result<String> {
         let cfg = load_or_detect(root)?;
-        sync_tool_configs(root, &cfg)
+        Ok(sync_tool_configs(root, &cfg)?)
     }
 
     pub fn snapshot_baseline(root: &Path) -> Result<BaselineSnapshotResult> {

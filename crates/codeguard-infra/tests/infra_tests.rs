@@ -49,29 +49,29 @@ fn config_auto_detect_all_stacks_and_smart_golden_examples() {
     // Multi-stack under app/
     fs::create_dir_all(r.join("app/fe/src/views")).unwrap();
     fs::write(r.join("app/fe/package.json"), r#"{"name":"fe","dependencies":{"vue":"3"},"scripts":{"lint":"eslint ."}}"#).unwrap();
-    let vue_lines: String = (0..25).map(|i| format!("const a{} = {};\n", i, i)).collect();
-    fs::write(r.join("app/fe/src/views/OrdersView.vue"), format!("<template><div/></template>\n<script setup lang=\"ts\">\n{}</script>\n", vue_lines)).unwrap();
+    let vue_lines: String = (0..25).map(|i| format!("const a{i} = {i};\n")).collect();
+    fs::write(r.join("app/fe/src/views/OrdersView.vue"), format!("<template><div/></template>\n<script setup lang=\"ts\">\n{vue_lines}</script>\n")).unwrap();
 
     fs::create_dir_all(r.join("app/be/src/Controllers")).unwrap();
     fs::write(r.join("app/be/Demo.sln"), "").unwrap();
-    let cs_lines: String = (0..25).map(|i| format!("// line {}\n", i)).collect();
-    fs::write(r.join("app/be/src/Controllers/OrdersController.cs"), format!("using System;\n{}public class OrdersController {{}}\n", cs_lines)).unwrap();
+    let cs_lines: String = (0..25).map(|i| format!("// line {i}\n")).collect();
+    fs::write(r.join("app/be/src/Controllers/OrdersController.cs"), format!("using System;\n{cs_lines}public class OrdersController {{}}\n")).unwrap();
 
     fs::create_dir_all(r.join("app/py/src")).unwrap();
     fs::write(r.join("app/py/pyproject.toml"), "[project]\nname='p'\n").unwrap();
-    fs::write(r.join("app/py/src/worker.py"), (0..20).map(|i| format!("x{} = {}\n", i, i)).collect::<String>()).unwrap();
+    fs::write(r.join("app/py/src/worker.py"), (0..20).map(|i| format!("x{i} = {i}\n")).collect::<String>()).unwrap();
 
     fs::create_dir_all(r.join("app/goapp/internal")).unwrap();
     fs::write(r.join("app/goapp/go.mod"), "module demo\n").unwrap();
-    fs::write(r.join("app/goapp/internal/svc.go"), format!("package internal\n{}", (0..20).map(|i| format!("// {}\n", i)).collect::<String>())).unwrap();
+    fs::write(r.join("app/goapp/internal/svc.go"), format!("package internal\n{}", (0..20).map(|i| format!("// {i}\n")).collect::<String>())).unwrap();
 
     fs::create_dir_all(r.join("app/phpapp/app/Services")).unwrap();
     fs::write(r.join("app/phpapp/composer.json"), "{}").unwrap();
-    fs::write(r.join("app/phpapp/app/Services/OrderService.php"), format!("<?php\n{}", (0..20).map(|i| format!("// {}\n", i)).collect::<String>())).unwrap();
+    fs::write(r.join("app/phpapp/app/Services/OrderService.php"), format!("<?php\n{}", (0..20).map(|i| format!("// {i}\n")).collect::<String>())).unwrap();
 
     fs::create_dir_all(r.join("app/rsapp/src")).unwrap();
     fs::write(r.join("app/rsapp/Cargo.toml"), "[package]\nname='r'\n").unwrap();
-    fs::write(r.join("app/rsapp/src/engine.rs"), (0..20).map(|i| format!("// {}\n", i)).collect::<String>()).unwrap();
+    fs::write(r.join("app/rsapp/src/engine.rs"), (0..20).map(|i| format!("// {i}\n")).collect::<String>()).unwrap();
 
     let cfg = auto_detect(r);
     assert_eq!(cfg.workspaces.len(), 6);
@@ -459,4 +459,28 @@ fn tool_config_loader_inherits_multi_language_configs_and_modes() {
     // sync-config runs cleanly even without eslint installed in temp dir
     let sync_msg = sync_tool_configs(r, &cfg).unwrap();
     assert!(sync_msg.contains("web"));
+}
+
+#[test]
+fn typed_infra_errors_match_cleanly() {
+    use codeguard_infra::config_repo::load_or_detect;
+    use codeguard_infra::source_loader::resolve_safe_path;
+    use codeguard_infra::InfraError;
+
+    let tmp = TempDir::new("typed_err");
+    let r = tmp.path();
+
+    assert!(matches!(
+        resolve_safe_path(r, "missing.rs"),
+        Err(InfraError::FileNotFound(_))
+    ));
+
+    let outside = std::env::temp_dir().join("codeguard_outside_typed_err.txt");
+    fs::write(&outside, "secret").unwrap();
+    let res = resolve_safe_path(r, outside.to_str().unwrap());
+    let _ = fs::remove_file(&outside);
+    assert!(matches!(res, Err(InfraError::PathOutsideRoot(_))));
+
+    fs::write(r.join(".codeguard.yml"), "version: [invalid: yaml").unwrap();
+    assert!(matches!(load_or_detect(r), Err(InfraError::YamlParse { .. })));
 }

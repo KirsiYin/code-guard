@@ -105,11 +105,10 @@ fn collect_ref_lines(
                 | "shorthand_property_identifier_pattern"
                 | "field_identifier"
                 | "name"
-        ) {
-            if curr.utf8_text(src).ok() == Some(target) {
+        )
+            && curr.utf8_text(src).ok() == Some(target) {
                 out.push(curr.start_position().row + 1 + line_offset);
             }
-        }
         for ch in curr.children(&mut cursor) {
             stack.push(ch);
         }

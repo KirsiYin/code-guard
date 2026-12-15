@@ -511,10 +511,12 @@ fn import_graph_catches_dead_islands_test_only_barrels_multi_lang_and_respects_d
         script_text: "vite build".into(),
     });
 
-    let mut cfg = DeadcodeConfig::default();
-    cfg.check_unused_types = true;
-    cfg.production_only = true;
-    cfg.check_unused_deps = true;
+    let cfg = DeadcodeConfig {
+        check_unused_types: true,
+        production_only: true,
+        check_unused_deps: true,
+        ..Default::default()
+    };
 
     let idx = SymbolIndex::build(&files);
     let dead = detect_deadcode(&files, &idx, &cfg, &ext);
@@ -645,9 +647,11 @@ fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_
         script_text: String::new(),
     });
 
-    let mut dcfg = DeadcodeConfig::default();
-    dcfg.entrypoints = vec!["**/main.*".into()]; // Legacy config omitting **/*.config.*
-    dcfg.check_unnecessary_exports = true;
+    let dcfg = DeadcodeConfig {
+        entrypoints: vec!["**/main.*".into()], // Legacy config omitting **/*.config.*
+        check_unnecessary_exports: true,
+        ..Default::default()
+    };
 
     let idx = SymbolIndex::build(&files);
     let dead = detect_deadcode(&files, &idx, &dcfg, &ext);

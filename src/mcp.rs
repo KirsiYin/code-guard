@@ -38,7 +38,7 @@ pub fn serve_stdio(root: &Path) -> Result<()> {
                     "id": Value::Null,
                     "error": { "code": -32700, "message": format!("Parse error: {}", e) }
                 });
-                writeln!(out, "{}", err_resp)?;
+                writeln!(out, "{err_resp}")?;
                 out.flush()?;
                 continue;
             }
@@ -65,7 +65,7 @@ pub fn serve_stdio(root: &Path) -> Result<()> {
             }),
         };
 
-        writeln!(out, "{}", response)?;
+        writeln!(out, "{response}")?;
         out.flush()?;
     }
 
@@ -137,7 +137,7 @@ fn handle_rpc_method(
                     let report = AuditService::audit_repo(root, &cfg, &AuditOptions::default())?;
                     format_human_markdown(&report, 10)
                 }
-                _ => anyhow::bail!("Unknown resource URI: {}", uri),
+                _ => anyhow::bail!("Unknown resource URI: {uri}"),
             };
             Ok(json!({
                 "contents": [{
@@ -147,7 +147,7 @@ fn handle_rpc_method(
                 }]
             }))
         }
-        other => anyhow::bail!("Method not found: {}", other),
+        other => anyhow::bail!("Method not found: {other}"),
     }
 }
 
@@ -340,7 +340,7 @@ fn dispatch_tool(
         "codeguard_audit_debt" => tool_audit_debt(root, &cfg, args),
         "codeguard_complexity" => tool_complexity(root, &cfg, session, args),
         "codeguard_promote_rule" => tool_promote_rule(root, &cfg, session, args),
-        other => anyhow::bail!("Unknown tool: {}", other),
+        other => anyhow::bail!("Unknown tool: {other}"),
     }
 }
 

@@ -131,26 +131,22 @@ fn build_function_complexity(
     let mut suggestions = Vec::new();
     if max_nesting >= 5 {
         suggestions.push(format!(
-            "Nesting quá sâu ({} tầng): dùng Guard Clauses (early return / continue) để làm phẳng khối lệnh.",
-            max_nesting
+            "Nesting quá sâu ({max_nesting} tầng): dùng Guard Clauses (early return / continue) để làm phẳng khối lệnh."
         ));
     }
     if cyclomatic >= 15 {
         suggestions.push(format!(
-            "Cyclomatic Complexity cao (CC={}): tách nhánh if/switch thành Dictionary/Strategy hoặc helper theo nghiệp vụ.",
-            cyclomatic
+            "Cyclomatic Complexity cao (CC={cyclomatic}): tách nhánh if/switch thành Dictionary/Strategy hoặc helper theo nghiệp vụ."
         ));
     }
     if lines >= 80 {
         suggestions.push(format!(
-            "Hàm quá dài ({} dòng): tách thành các hàm con theo từng pha (Validate → Query → Mutate → Map).",
-            lines
+            "Hàm quá dài ({lines} dòng): tách thành các hàm con theo từng pha (Validate → Query → Mutate → Map)."
         ));
     }
     if param_count >= 6 {
         suggestions.push(format!(
-            "Quá nhiều tham số ({} params): gom thành Request/Context record DTO.",
-            param_count
+            "Quá nhiều tham số ({param_count} params): gom thành Request/Context record DTO."
         ));
     }
 
@@ -323,7 +319,7 @@ fn check_file_max_lines(file: &ScannedFile, cfg: &ComplexityConfig) -> Option<Is
             "File `{}` has {} lines, exceeding max_file_lines budget ({}).",
             file.rel_path, total_lines, max_file
         ),
-        snippet: Some(format!("{} lines > max_file_lines={}", total_lines, max_file)),
+        snippet: Some(format!("{total_lines} lines > max_file_lines={max_file}")),
         reuse_hint: Some(
             "Split this file into smaller single-responsibility modules/composables/services."
                 .into(),

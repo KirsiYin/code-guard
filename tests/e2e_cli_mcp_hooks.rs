@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -62,7 +62,7 @@ fn run_with_stdin(root: &PathBuf, args: &[&str], stdin_payload: &str) -> std::pr
     child.wait_with_output().unwrap()
 }
 
-fn seed_ts_project(r: &PathBuf) {
+fn seed_ts_project(r: &Path) {
     fs::create_dir_all(r.join("src/constants")).unwrap();
     fs::create_dir_all(r.join("src/services")).unwrap();
     fs::create_dir_all(r.join("src/views")).unwrap();

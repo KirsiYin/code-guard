@@ -137,7 +137,7 @@ fn is_infra_or_script_file(rel: &str, name: &str) -> bool {
     let rel_low = rel.to_lowercase();
     low.starts_with("dockerfile")
         || low.ends_with(".dockerfile")
-        || ((low.contains("compose") && (low.ends_with(".yml") || low.ends_with(".yaml"))))
+        || (low.contains("compose") && (low.ends_with(".yml") || low.ends_with(".yaml")))
         || rel_low.contains(".github/workflows/")
         || low == ".gitlab-ci.yml"
         || low == "jenkinsfile"
@@ -172,8 +172,8 @@ fn record_ref_path(raw: &str, dir_rel: &str, refs: &mut HashSet<String>) {
         if let Some(rest) = cleaned.strip_prefix(build_prefix) {
             if let Some(stem) = rest.rsplit_once('.').map(|(s, _)| s) {
                 for ext in ["ts", "tsx", "mts", "js", "mjs", "cjs"] {
-                    let src_rel = format!("src/{}.{}", stem, ext);
-                    let plain_rel = format!("{}.{}", stem, ext);
+                    let src_rel = format!("src/{stem}.{ext}");
+                    let plain_rel = format!("{stem}.{ext}");
                     refs.insert(src_rel.clone());
                     refs.insert(plain_rel.clone());
                     if !dir_rel.is_empty() {
@@ -195,8 +195,8 @@ fn harvest_text_references(text: &str, dir_rel: &str, refs: &mut HashSet<String>
     for cap in py_module_regex().captures_iter(text) {
         if let Some(m) = cap.get(1) {
             let mod_path = m.as_str().replace('.', "/");
-            record_ref_path(&format!("{}.py", mod_path), dir_rel, refs);
-            record_ref_path(&format!("{}/__init__.py", mod_path), dir_rel, refs);
+            record_ref_path(&format!("{mod_path}.py"), dir_rel, refs);
+            record_ref_path(&format!("{mod_path}/__init__.py"), dir_rel, refs);
         }
     }
     for cap in go_run_regex().captures_iter(text) {
@@ -284,7 +284,7 @@ fn find_workspace_for_dir(dir_rel: &str, cfg: &CodeguardConfig) -> Option<String
             let wr = w.root.trim_end_matches('/');
             (wr == "." && norm_dir.is_empty())
                 || norm_dir == wr
-                || norm_dir.starts_with(&format!("{}/", wr))
+                || norm_dir.starts_with(&format!("{wr}/"))
         })
         .map(|w| w.name.clone())
 }
@@ -397,8 +397,8 @@ fn harvest_pyproject(text: &str, dir_rel: &str, refs: &mut HashSet<String>) {
     for cap in pyproject_script_regex().captures_iter(text) {
         if let Some(m) = cap.get(1) {
             let p = m.as_str().replace('.', "/");
-            record_ref_path(&format!("{}.py", p), dir_rel, refs);
-            record_ref_path(&format!("src/{}.py", p), dir_rel, refs);
+            record_ref_path(&format!("{p}.py"), dir_rel, refs);
+            record_ref_path(&format!("src/{p}.py"), dir_rel, refs);
         }
     }
 }

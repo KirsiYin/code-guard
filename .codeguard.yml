@@ -11,6 +11,8 @@ workspaces:
       - src
     ignore_paths:
       - target/**
+    extra_checks:
+      - cargo clippy --workspace --all-targets -- -D warnings
 
 rules:
   enable_builtin_secrets: true

@@ -365,7 +365,7 @@ fn load_target_single_file(
             root.join(fp)
         };
         if !raw.is_file() {
-            anyhow::bail!("File not found: {}", fp);
+            anyhow::bail!("File not found: {fp}");
         }
         raw
     };
@@ -429,8 +429,7 @@ fn check_protected_and_bypass(
     if let Some(protected) = build_globset(&cfg.protected_paths) {
         if protected.is_match(&rel) {
             return Some(format!(
-                "BLOCKED by CodeGuard: `{}` is a protected governance/rule/baseline file. Ask the human before modifying rules or baselines.",
-                rel
+                "BLOCKED by CodeGuard: `{rel}` is a protected governance/rule/baseline file. Ask the human before modifying rules or baselines."
             ));
         }
     }
@@ -539,7 +538,7 @@ fn check_pre_write_new_file(
                 i.message,
                 i.reuse_hint
                     .as_deref()
-                    .map(|h| format!("(Hint: {})", h))
+                    .map(|h| format!("(Hint: {h})"))
                     .unwrap_or_default()
             )
         })

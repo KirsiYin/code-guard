@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::error::{InfraError, Result};
 use codeguard_domain::config::{
     default_baseline_path, default_entrypoints, default_protected_paths, ArchitectureConfig,
     CodeguardConfig, ComplexityConfig, ConstantsConfig, DeadcodeConfig, DuplicateConfig,
@@ -12,10 +12,15 @@ use std::path::{Path, PathBuf};
 pub fn load_or_detect(root: &Path) -> Result<CodeguardConfig> {
     let cfg_path = root.join(".codeguard.yml");
     if cfg_path.exists() {
-        let content = fs::read_to_string(&cfg_path)
-            .with_context(|| format!("Failed to read {}", cfg_path.display()))?;
-        let mut cfg: CodeguardConfig = serde_yaml::from_str(&content)
-            .with_context(|| format!("Failed to parse {}", cfg_path.display()))?;
+        let content = fs::read_to_string(&cfg_path).map_err(|source| InfraError::ReadFile {
+            path: cfg_path.clone(),
+            source,
+        })?;
+        let mut cfg: CodeguardConfig =
+            yaml_serde::from_str(&content).map_err(|source| InfraError::YamlParse {
+                path: cfg_path.clone(),
+                source,
+            })?;
         if cfg.protected_paths.is_empty() {
             cfg.protected_paths = default_protected_paths();
         }
@@ -63,12 +68,10 @@ pub fn auto_detect(root: &Path) -> CodeguardConfig {
             })
             .unwrap_or_else(|_| ".".to_string());
 
-        if let Some(ws) = detect_workspace(&cand, &rel) {
-            if rel != "." {
-                workspaces.push(ws);
-            } else if workspaces.is_empty() {
-                workspaces.push(ws);
-            }
+        if let Some(ws) = detect_workspace(&cand, &rel)
+            && (rel != "." || workspaces.is_empty())
+        {
+            workspaces.push(ws);
         }
     }
 

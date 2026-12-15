@@ -30,7 +30,7 @@ pub fn truncate_str(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
     let taken: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{}...", taken)
+        format!("{taken}...")
     } else {
         taken
     }

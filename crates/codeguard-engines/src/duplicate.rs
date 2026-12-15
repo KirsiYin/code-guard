@@ -293,9 +293,9 @@ fn extract_rolling_windows(
 
     let mut h1 = 0u64;
     let mut h2 = 0u64;
-    for k in 0..w {
-        h1 = h1.wrapping_mul(B1).wrapping_add(pre.token_hash[k]);
-        h2 = h2.wrapping_mul(B2).wrapping_add(pre.token_hash[k]);
+    for &tok_h in &pre.token_hash[..w] {
+        h1 = h1.wrapping_mul(B1).wrapping_add(tok_h);
+        h2 = h2.wrapping_mul(B2).wrapping_add(tok_h);
     }
 
     for i in 0..=(pre.token_hash.len() - w) {
@@ -586,7 +586,7 @@ fn group_duplicate_windows(hits: Vec<WindowHit>, min_tokens: usize) -> Vec<(Stri
             }
             false
         })
-        .map(|(h, list)| (format!("{:032x}", h), list))
+        .map(|(h, list)| (format!("{h:032x}"), list))
         .collect();
     raw_groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
     raw_groups

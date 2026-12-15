@@ -200,7 +200,7 @@ pub fn run() -> Result<ExitCode> {
                 &presets,
                 absolute_paths,
             )?;
-            println!("{}", msg);
+            println!("{msg}");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Serve => {
@@ -230,7 +230,7 @@ pub fn run() -> Result<ExitCode> {
         Commands::Baseline => cmd_baseline(&root),
         Commands::SyncConfig => {
             let msg = GovernanceService::sync_tool_configs(&root)?;
-            println!("{}", msg);
+            println!("{msg}");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Check {
@@ -473,7 +473,7 @@ fn cmd_constants(
         for i in res.issues.iter().take(top) {
             println!("- `[{}]` `{}:{}` — {}", i.rule_id, i.file, i.line, i.message);
             if let Some(ref h) = i.reuse_hint {
-                println!("  - Hint: {}", h);
+                println!("  - Hint: {h}");
             }
         }
     }

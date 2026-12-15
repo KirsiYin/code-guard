@@ -1,5 +1,5 @@
 use crate::entrypoint_harvester::strip_jsonc;
-use anyhow::Result;
+use crate::error::Result;
 use codeguard_domain::config::{CodeguardConfig, WorkspaceConfig};
 use codeguard_domain::models::{InheritedToolPolicy, ToolConfigCache, ToolConfigCacheEntry};
 use regex::Regex;
@@ -195,7 +195,7 @@ pub fn sync_tool_configs(root: &Path, cfg: &CodeguardConfig) -> Result<String> {
             fs::create_dir_all(parent)?;
         }
         fs::write(&cache_path, serde_json::to_string_pretty(&cache)?)?;
-        lines.push(format!("Saved dynamic config cache to {}", TOOL_CACHE_REL));
+        lines.push(format!("Saved dynamic config cache to {TOOL_CACHE_REL}"));
     }
 
     Ok(lines.join("\n"))
@@ -245,7 +245,7 @@ fn fmt_source(prefix: &str, filename: &str) -> String {
     if prefix.is_empty() {
         filename.to_string()
     } else {
-        format!("{}/{}", prefix, filename)
+        format!("{prefix}/{filename}")
     }
 }
 
@@ -403,11 +403,11 @@ fn parse_eslint_static(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) 
         }
     }
     for fname in [".eslintrc.yml", ".eslintrc.yaml"] {
-        if let Ok(txt) = fs::read_to_string(dir.join(fname)) {
-            if let Ok(val) = serde_yaml::from_str::<Value>(&txt) {
-                push_unique(&mut pol.sources, &fmt_source(prefix, fname));
-                apply_eslint_json_root(&val, pol);
-            }
+        if let Ok(txt) = fs::read_to_string(dir.join(fname))
+            && let Ok(val) = yaml_serde::from_str::<Value>(&txt)
+        {
+            push_unique(&mut pol.sources, &fmt_source(prefix, fname));
+            apply_eslint_json_root(&val, pol);
         }
     }
     if let Ok(txt) = fs::read_to_string(dir.join("package.json")) {
@@ -775,7 +775,7 @@ fn parse_clippy_toml(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
 fn parse_golangci_yml(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     for fname in [".golangci.yml", ".golangci.yaml"] {
         let Ok(txt) = fs::read_to_string(dir.join(fname)) else { continue };
-        let Ok(val) = serde_yaml::from_str::<Value>(&txt) else { continue };
+        let Ok(val) = yaml_serde::from_str::<Value>(&txt) else { continue };
         push_unique(&mut pol.sources, &fmt_source(prefix, fname));
         let settings = val.get("linters-settings");
         if let Some(n) = settings

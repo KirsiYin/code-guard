@@ -160,11 +160,10 @@ pub fn scan_single_file(file: &ScannedFile, rules: &[CompiledRule]) -> Vec<Issue
                 }
             }
 
-            if let (Some(ref req_sec), Some(ref sections)) = (&rule.def.vue_section, &vue_sections)
+            if let (Some(req_sec), Some(sections)) = (&rule.def.vue_section, &vue_sections)
+                && sections.get(idx).map(|s| s.as_str()) != Some(req_sec.as_str())
             {
-                if sections.get(idx).map(|s| s.as_str()) != Some(req_sec.as_str()) {
-                    continue;
-                }
+                continue;
             }
 
             let line_to_check = if is_bypass_rule {
@@ -176,10 +175,10 @@ pub fn scan_single_file(file: &ScannedFile, rules: &[CompiledRule]) -> Vec<Issue
             if !rule.regex.is_match(line_to_check) {
                 continue;
             }
-            if let Some(ref nr) = rule.not_regex {
-                if nr.is_match(line_to_check) {
-                    continue;
-                }
+            if let Some(nr) = &rule.not_regex
+                && nr.is_match(line_to_check)
+            {
+                continue;
             }
 
             let snippet = truncate_str(trimmed, 120);
@@ -268,11 +267,10 @@ fn strip_trailing_line_comment(line: &str) -> &str {
             in_double = !in_double;
         } else if b == b'`' && !in_single && !in_double {
             in_backtick = !in_backtick;
-        } else if !in_single && !in_double && !in_backtick {
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        } else if !in_single && !in_double && !in_backtick
+            && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
                 return &line[..i];
             }
-        }
         i += 1;
     }
     line

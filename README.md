@@ -11,7 +11,7 @@ Single-binary, plug-and-play **MCP Server + Hook CLI** written in Rust for multi
 
 ## Build & Install
 
-Prerequisites: `git` and a C compiler (`xcode-select --install` on macOS, `build-essential` on Ubuntu/Debian, or Visual Studio C++ Build Tools on Windows).
+Prerequisites: `git`, Rust, and a C compiler (`xcode-select --install` on macOS, `build-essential` on Ubuntu/Debian, or Visual Studio C++ Build Tools on Windows).
 
 ```bash
 # 1-command global install (auto-installs Rust if needed)

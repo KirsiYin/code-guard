@@ -456,11 +456,10 @@ fn collect_ts_imports(root: Node, src: &[u8], sink: &mut ImportSink) {
                     }
                 }
             }
-            "function_declaration" | "class_declaration" | "lexical_declaration" => {
-                if node.parent().map(|p| p.kind() == "program").unwrap_or(false) {
+            "function_declaration" | "class_declaration" | "lexical_declaration"
+                if node.parent().map(|p| p.kind() == "program").unwrap_or(false) => {
                     sink.has_own_logic = true;
                 }
-            }
             _ => {}
         }
         for ch in node.children(&mut cursor) {
@@ -496,7 +495,7 @@ fn collect_py_imports(root: Node, src: &[u8], specifiers: &mut Vec<(String, Impo
                             if ch.kind() == "dotted_name" && ch.id() != mod_node.id() {
                                 let name = node_text(ch, src).trim();
                                 let sep = if base.ends_with('.') { "" } else { "." };
-                                push_wildcard(specifiers, format!("{}{}{}", base, sep, name));
+                                push_wildcard(specifiers, format!("{base}{sep}{name}"));
                             }
                         }
                     }
@@ -524,7 +523,7 @@ fn collect_rs_imports(root: Node, src: &[u8], specifiers: &mut Vec<(String, Impo
                 if let Some(seg) = rest.split("::").next() {
                     let seg = seg.trim().trim_end_matches(';');
                     if !seg.is_empty() && seg.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                        push_wildcard(specifiers, format!("crate:{}", seg));
+                        push_wildcard(specifiers, format!("crate:{seg}"));
                     }
                 }
             }
@@ -567,7 +566,7 @@ fn collect_php_imports(root: Node, src: &[u8], specifiers: &mut Vec<(String, Imp
             "require_expression" | "require_once_expression" | "include_expression" | "include_once_expression"
         ) {
             let txt = node_text(node, src);
-            for part in txt.split(|c| matches!(c, '\'' | '"')) {
+            for part in txt.split(['\'', '"']) {
                 if part.ends_with(".php") {
                     push_wildcard(specifiers, part.trim_start_matches('/').to_string());
                 }
@@ -624,7 +623,7 @@ fn match_js_candidate(base: &str, file_set: &HashSet<&str>) -> Option<String> {
         .or_else(|| clean.strip_suffix(".mjs"))
         .unwrap_or(clean);
     for ext in ["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs", "vue"] {
-        let cand = format!("{}.{}", stripped, ext);
+        let cand = format!("{stripped}.{ext}");
         if file_set.contains(cand.as_str()) {
             return Some(cand);
         }
@@ -637,7 +636,7 @@ fn match_js_candidate(base: &str, file_set: &HashSet<&str>) -> Option<String> {
         "index.mjs",
         "index.vue",
     ] {
-        let cand = format!("{}/{}", clean, idx);
+        let cand = format!("{clean}/{idx}");
         if file_set.contains(cand.as_str()) {
             return Some(cand);
         }
@@ -669,7 +668,7 @@ fn resolve_js_ts(
     for (prefix, target_dir) in &external_refs.path_aliases {
         if let Some(rest) = spec.strip_prefix(prefix.as_str()) {
             matched_alias = true;
-            let joined = format!("{}{}", target_dir, rest);
+            let joined = format!("{target_dir}{rest}");
             if let Some(found) = match_js_candidate(&joined, file_set) {
                 return ResolvedImport::Local(vec![found]);
             }
@@ -688,7 +687,7 @@ fn resolve_js_ts(
         let src_base = if let Some(idx) = from_file.find("/src/") {
             format!("{}/src/{}", &from_file[..idx], rest)
         } else {
-            format!("src/{}", rest)
+            format!("src/{rest}")
         };
         return match match_js_candidate(&src_base, file_set) {
             Some(found) => ResolvedImport::Local(vec![found]),
@@ -730,7 +729,7 @@ fn extract_npm_package_name(spec: &str) -> Option<String> {
         if scope.len() < 2 || name.is_empty() {
             return None;
         }
-        Some(format!("{}/{}", scope, name))
+        Some(format!("{scope}/{name}"))
     } else {
         let first = spec.split('/').next()?;
         if first.is_empty() {
@@ -765,7 +764,7 @@ fn resolve_python(
                 .to_string();
         }
         let joined = normalize_join(&dir, &mod_rel);
-        for cand in [format!("{}.py", joined), format!("{}/__init__.py", joined)] {
+        for cand in [format!("{joined}.py"), format!("{joined}/__init__.py")] {
             if file_set.contains(cand.as_str()) {
                 return ResolvedImport::Local(vec![cand]);
             }
@@ -776,15 +775,15 @@ fn resolve_python(
     if mod_rel.is_empty() {
         return ResolvedImport::None;
     }
-    let py_suffix = format!("{}.py", mod_rel);
-    let init_suffix = format!("{}/__init__.py", mod_rel);
+    let py_suffix = format!("{mod_rel}.py");
+    let init_suffix = format!("{mod_rel}/__init__.py");
     let matches: Vec<String> = file_list
         .iter()
         .filter(|&&p| {
             p == py_suffix
                 || p == init_suffix
-                || p.ends_with(&format!("/{}", py_suffix))
-                || p.ends_with(&format!("/{}", init_suffix))
+                || p.ends_with(&format!("/{py_suffix}"))
+                || p.ends_with(&format!("/{init_suffix}"))
         })
         .map(|s| (*s).to_string())
         .collect();
@@ -813,8 +812,8 @@ fn resolve_rust(from_file: &str, spec: &str, file_set: &HashSet<&str>) -> Resolv
         };
         for bd in base_dirs {
             for cand in [
-                normalize_join(&bd, &format!("{}.rs", mod_name)),
-                normalize_join(&bd, &format!("{}/mod.rs", mod_name)),
+                normalize_join(&bd, &format!("{mod_name}.rs")),
+                normalize_join(&bd, &format!("{mod_name}/mod.rs")),
             ] {
                 if file_set.contains(cand.as_str()) {
                     return ResolvedImport::Local(vec![cand]);
@@ -827,8 +826,8 @@ fn resolve_rust(from_file: &str, spec: &str, file_set: &HashSet<&str>) -> Resolv
             .map(|i| format!("{}/src", &from_file[..i]))
             .unwrap_or_else(|| "src".to_string());
         for cand in [
-            normalize_join(&crate_src, &format!("{}.rs", crate_mod)),
-            normalize_join(&crate_src, &format!("{}/mod.rs", crate_mod)),
+            normalize_join(&crate_src, &format!("{crate_mod}.rs")),
+            normalize_join(&crate_src, &format!("{crate_mod}/mod.rs")),
         ] {
             if file_set.contains(cand.as_str()) {
                 return ResolvedImport::Local(vec![cand]);
@@ -849,8 +848,8 @@ fn resolve_go(
     // Try matching trailing 1..=3 path segments against workspace directories containing .go files
     for take in (1..=parts.len().min(3)).rev() {
         let suffix = parts[parts.len() - take..].join("/");
-        let needle_mid = format!("/{}/", suffix);
-        let needle_start = format!("{}/", suffix);
+        let needle_mid = format!("/{suffix}/");
+        let needle_start = format!("{suffix}/");
         let matches: Vec<String> = file_list
             .iter()
             .filter(|&&p| {
@@ -886,15 +885,15 @@ fn resolve_php(
     let suffix = format!("{}.php", spec.trim_end_matches(".php"));
     let stripped_app = suffix
         .strip_prefix("App/")
-        .map(|s| format!("app/{}", s))
+        .map(|s| format!("app/{s}"))
         .unwrap_or_else(|| suffix.clone());
     let matches: Vec<String> = file_list
         .iter()
         .filter(|&&p| {
             p == suffix
                 || p == stripped_app
-                || p.ends_with(&format!("/{}", suffix))
-                || p.ends_with(&format!("/{}", stripped_app))
+                || p.ends_with(&format!("/{suffix}"))
+                || p.ends_with(&format!("/{stripped_app}"))
         })
         .map(|s| (*s).to_string())
         .collect();

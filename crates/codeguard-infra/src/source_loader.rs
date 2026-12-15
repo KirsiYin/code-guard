@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::error::{InfraError, Result};
 use codeguard_domain::config::{is_source_file, lang_from_path, CodeguardConfig, WorkspaceConfig};
 use codeguard_domain::models::ScannedFile;
 use codeguard_domain::util::build_globset;
@@ -15,12 +15,12 @@ pub fn resolve_safe_path(root: &Path, fp: &str) -> Result<PathBuf> {
         root.join(fp)
     };
     if !raw.is_file() {
-        anyhow::bail!("File not found: {}", fp);
+        return Err(InfraError::FileNotFound(fp.to_string()));
     }
     let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let canon_file = fs::canonicalize(&raw)?;
     if !canon_file.starts_with(&canon_root) {
-        anyhow::bail!("Access denied: path `{}` is outside repository root.", fp);
+        return Err(InfraError::PathOutsideRoot(fp.to_string()));
     }
     Ok(canon_file)
 }

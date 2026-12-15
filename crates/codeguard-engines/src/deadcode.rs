@@ -114,7 +114,7 @@ fn is_externally_referenced(rel_path: &str, external_refs: &ExternalRefs) -> boo
     external_refs
         .referenced_paths
         .iter()
-        .any(|r| r.contains('/') && rel_path.ends_with(&format!("/{}", r)))
+        .any(|r| r.contains('/') && rel_path.ends_with(&format!("/{r}")))
 }
 
 fn is_root_entrypoint(
@@ -266,8 +266,7 @@ fn detect_orphan_files(
             file: f.rel_path.clone(),
             line: 1,
             message: format!(
-                "Orphan file `{}` is unreachable from any entrypoint (import graph verified).",
-                stem
+                "Orphan file `{stem}` is unreachable from any entrypoint (import graph verified)."
             ),
             snippet: None,
             reuse_hint: Some(
@@ -523,7 +522,7 @@ fn detect_unused_and_unlisted_dependencies(
                     "Dependency `{}` in `{}` is not imported by any source file.",
                     dep, manifest.manifest_path
                 ),
-                snippet: Some(format!("\"{}\"", dep)),
+                snippet: Some(format!("\"{dep}\"")),
                 reuse_hint: Some("Remove unused package or verify if loaded dynamically.".into()),
                 fingerprint: fp,
                 in_baseline: false,
@@ -557,7 +556,7 @@ fn detect_unused_and_unlisted_dependencies(
                         "Unlisted dependency `{}` is imported in `{}` but not declared in `{}`.",
                         pkg, sample_file, manifest.manifest_path
                     ),
-                    snippet: Some(format!("import ... from '{}'", pkg)),
+                    snippet: Some(format!("import ... from '{pkg}'")),
                     reuse_hint: Some(format!(
                         "Declare `{}` explicitly in `{}` instead of relying on transitive deps.",
                         pkg, manifest.manifest_path
@@ -669,7 +668,7 @@ fn flush_comment_block(
             workspace: file.workspace.clone(),
             file: file.rel_path.clone(),
             line: run_start,
-            message: format!("Large commented-out code block ({} lines).", run_len),
+            message: format!("Large commented-out code block ({run_len} lines)."),
             snippet: Some(first_line.to_string()),
             reuse_hint: Some("Delete dead commented code — Git preserves history.".into()),
             fingerprint: fp,

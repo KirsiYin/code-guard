@@ -107,7 +107,7 @@ fn register_vue_component_symbol(file: &ScannedFile, out: &mut FileAstAnalysis) 
         .lines()
         .find(|l| l.contains("defineProps"))
         .map(|l| truncate_str(l.trim(), 90))
-        .unwrap_or_else(|| format!("<{} />", stem));
+        .unwrap_or_else(|| format!("<{stem} />"));
 
     out.exported_symbols.push(SymbolInfo {
         name: stem,
@@ -657,8 +657,8 @@ fn collect_cs_modifiers<'a>(node: Node, src: &'a [u8]) -> Vec<&'a str> {
 
 fn has_cs_attribute(node: Node) -> bool {
     let mut c = node.walk();
-    let found = node.children(&mut c).any(|ch| ch.kind() == "attribute_list");
-    found
+    
+    node.children(&mut c).any(|ch| ch.kind() == "attribute_list")
 }
 
 fn extract_python_ast(
@@ -673,10 +673,10 @@ fn extract_python_ast(
     for child in root.children(&mut cursor) {
         let target = if child.kind() == "decorated_definition" {
             let mut dc = child.walk();
-            let found = child
+            
+            child
                 .children(&mut dc)
-                .find(|c| matches!(c.kind(), "function_definition" | "class_definition"));
-            found
+                .find(|c| matches!(c.kind(), "function_definition" | "class_definition"))
         } else {
             Some(child)
         };

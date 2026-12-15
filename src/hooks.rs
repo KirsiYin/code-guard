@@ -42,8 +42,7 @@ pub fn handle_hook(root: &Path, event: &str, file_arg: Option<&str>, deep: bool)
         ),
         other => {
             eprintln!(
-                "Unknown hook event: {}. Expected pre-edit | post-edit | stop | pre-commit",
-                other
+                "Unknown hook event: {other}. Expected pre-edit | post-edit | stop | pre-commit"
             );
             Ok(2)
         }
@@ -162,7 +161,7 @@ fn handle_post_edit(
                 i.message,
                 i.reuse_hint
                     .as_ref()
-                    .map(|h| format!("(Hint: {})", h))
+                    .map(|h| format!("(Hint: {h})"))
                     .unwrap_or_default()
             )
         })
@@ -255,10 +254,10 @@ fn handle_final_gate(
     }
 
     if report.passed {
-        println!("{}", out);
+        println!("{out}");
         Ok(0)
     } else {
-        eprintln!("{}", out);
+        eprintln!("{out}");
         Ok(2)
     }
 }

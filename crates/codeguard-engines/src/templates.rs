@@ -56,7 +56,7 @@ pub fn check_file_templates(file: &ScannedFile, templates: &[TemplateRule]) -> V
         let golden_hint = tpl
             .golden_file
             .as_ref()
-            .map(|g| format!("Follow canonical template `{}`.", g));
+            .map(|g| format!("Follow canonical template `{g}`."));
         check_template_max_lines(file, tpl, line_count, golden_hint.as_deref(), &mut issues);
         check_template_required(file, tpl, golden_hint.as_deref(), &mut issues);
         check_template_forbidden(file, tpl, golden_hint.as_deref(), &mut issues);
@@ -333,7 +333,7 @@ fn walk_imports(
 
 fn combine_hints(primary: Option<&str>, secondary: Option<&str>) -> Option<String> {
     match (primary, secondary) {
-        (Some(a), Some(b)) => Some(format!("{} {}", a, b)),
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
         (Some(a), None) => Some(a.to_string()),
         (None, Some(b)) => Some(b.to_string()),
         (None, None) => None,
@@ -382,7 +382,7 @@ mod tests {
             "cs",
             "public class OrdersController\n{\n    // AppDbContext in comment should be ignored\n    private readonly AppDbContext _db;\n    public void Get() {}\n}\n",
         );
-        let issues = check_file_templates(&bad, &[tpl.clone()]);
+        let issues = check_file_templates(&bad, std::slice::from_ref(&tpl));
         assert_eq!(issues.len(), 3);
         assert!(issues.iter().any(|i| i.rule_id == "template.api-controller.max-lines"));
         assert!(issues.iter().any(|i| i.rule_id == "template.api-controller.required"));

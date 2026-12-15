@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::error::Result;
 use codeguard_domain::config::{RuleDefinition, RulePack};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,10 +23,10 @@ pub fn load_custom_rules(root: &Path, custom_dir: &str) -> Result<Vec<RuleDefini
     rule_files.sort();
 
     for rf in rule_files {
-        if let Ok(text) = fs::read_to_string(&rf) {
-            if let Ok(pack) = serde_yaml::from_str::<RulePack>(&text) {
-                defs.extend(pack.rules);
-            }
+        if let Ok(text) = fs::read_to_string(&rf)
+            && let Ok(pack) = yaml_serde::from_str::<RulePack>(&text)
+        {
+            defs.extend(pack.rules);
         }
     }
 
@@ -44,13 +44,13 @@ pub fn upsert_promoted_rule(
 
     let mut pack = if promoted_path.exists() {
         let txt = fs::read_to_string(&promoted_path)?;
-        serde_yaml::from_str::<RulePack>(&txt).unwrap_or(RulePack { rules: vec![] })
+        yaml_serde::from_str::<RulePack>(&txt).unwrap_or(RulePack { rules: vec![] })
     } else {
         RulePack { rules: vec![] }
     };
 
     pack.rules.retain(|r| r.id != new_rule.id);
     pack.rules.push(new_rule);
-    fs::write(&promoted_path, serde_yaml::to_string(&pack)?)?;
+    fs::write(&promoted_path, yaml_serde::to_string(&pack)?)?;
     Ok(promoted_path)
 }

@@ -76,7 +76,7 @@ fn run_workspace_deep_checks(root: &Path, ws: &WorkspaceConfig) -> Vec<DeepCheck
             "dotnet" => {
                 if let Some(ref sln) = ws.solution {
                     if is_safe_solution_name(sln) {
-                        cmds.push(format!("dotnet build \"{}\" --nologo -v q", sln));
+                        cmds.push(format!("dotnet build \"{sln}\" --nologo -v q"));
                     } else {
                         cmds.push("dotnet build --nologo -v q".into());
                     }
@@ -95,7 +95,7 @@ fn run_workspace_deep_checks(root: &Path, ws: &WorkspaceConfig) -> Vec<DeepCheck
     if ws.stack == "dotnet" && !cmds.iter().any(|c| c.contains("dotnet build")) {
         if let Some(ref sln) = ws.solution {
             if is_safe_solution_name(sln) {
-                cmds.push(format!("dotnet build \"{}\" --nologo -v q", sln));
+                cmds.push(format!("dotnet build \"{sln}\" --nologo -v q"));
             } else {
                 cmds.push("dotnet build --nologo -v q".into());
             }
