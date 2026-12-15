@@ -97,9 +97,18 @@ pub struct ComplexityConfig {
     pub max_fn_lines: usize,
     #[serde(default = "default_max_params")]
     pub max_params: usize,
-    /// Optional max lines per file (inherited from ESLint `max-lines` or configured explicitly).
+    /// Optional max lines per file (inherited from ESLint/Oxlint `max-lines` or configured explicitly).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_file_lines: Option<usize>,
+    /// Optional max imports per file (inherited from `import/max-dependencies` or configured explicitly).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_imports: Option<usize>,
+    /// Optional max nested callback depth (inherited from `max-nested-callbacks` or configured explicitly).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nested_callbacks: Option<usize>,
+    /// Optional max source files per directory (directory fanout cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir_fanout: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_paths: Vec<String>,
     #[serde(default = "default_error_severity")]
@@ -115,6 +124,9 @@ impl Default for ComplexityConfig {
             max_fn_lines: default_max_fn_lines(),
             max_params: default_max_params(),
             max_file_lines: None,
+            max_imports: None,
+            max_nested_callbacks: None,
+            dir_fanout: None,
             exclude_paths: Vec::new(),
             severity: default_error_severity(),
         }
@@ -207,15 +219,26 @@ pub struct TemplateRule {
     pub forbidden_patterns: Vec<TemplatePattern>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchitectureConfig {
+    #[serde(default = "default_true")]
+    pub check_import_cycles: bool,
     #[serde(default)]
     pub rules: Vec<ArchitectureRule>,
 }
 
+impl Default for ArchitectureConfig {
+    fn default() -> Self {
+        Self {
+            check_import_cycles: true,
+            rules: Vec::new(),
+        }
+    }
+}
+
 impl ArchitectureConfig {
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.check_import_cycles
     }
 }
 
@@ -260,6 +283,12 @@ pub struct RulesConfig {
     pub enable_anti_bypass: bool,
     #[serde(default = "default_true")]
     pub enable_anti_test_gaming: bool,
+    /// Enable AST anti-AI escape-hatch checks (swallowed errors, double assertions, non-constant-time secret equality).
+    #[serde(default = "default_true")]
+    pub enable_anti_escape_hatches: bool,
+    /// Flag AI refactoring-narration comments (`previously`, `used to`, `replaces legacy`, `phase N`, etc.). Opt-in.
+    #[serde(default)]
+    pub enable_historical_comments: bool,
     #[serde(default)]
     pub bypass_exclude_paths: Vec<String>,
     #[serde(default)]
@@ -274,6 +303,8 @@ impl Default for RulesConfig {
             enable_builtin_secrets: true,
             enable_anti_bypass: true,
             enable_anti_test_gaming: true,
+            enable_anti_escape_hatches: true,
+            enable_historical_comments: false,
             bypass_exclude_paths: vec![],
             bypass_allow_pattern: None,
             custom_dir: default_custom_rules_dir(),
@@ -294,6 +325,9 @@ pub struct DuplicateConfig {
     pub min_tokens: usize,
     #[serde(default = "default_true")]
     pub skip_vue_template: bool,
+    /// Flag tiny helper functions (1-5 lines) duplicated with identical name and arity across >=2 files.
+    #[serde(default = "default_true")]
+    pub check_duplicate_helpers: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_paths: Vec<String>,
 }
@@ -306,6 +340,7 @@ impl Default for DuplicateConfig {
             min_lines: default_min_lines(),
             min_tokens: default_min_tokens(),
             skip_vue_template: true,
+            check_duplicate_helpers: true,
             exclude_paths: Vec::new(),
         }
     }
@@ -497,6 +532,8 @@ pub fn default_protected_paths() -> Vec<String> {
         ".githooks/**".into(),
         "**/eslint.config.*".into(),
         "**/.eslintrc*".into(),
+        "**/.oxlintrc*".into(),
+        "**/oxlint.json".into(),
         "**/.editorconfig".into(),
     ]
 }

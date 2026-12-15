@@ -4,9 +4,9 @@ Single-binary, plug-and-play **MCP Server + Hook CLI** written in Rust for multi
 
 ## Why?
 - **Cold-start ~5–15ms** for IDE hooks (`pre-edit` / `post-edit`), zero runtime dependencies (`node_modules` / Python not required).
-- **Multi-language built-in engines (7 Tree-sitter grammars):** Declarative YAML Hardcode/Convention Scanner, **Template Blueprints** (`required_patterns`, `forbidden_patterns`, `max_lines`, `golden_file`), **Tree-sitter AST Architecture Boundaries** (`forbid_imports`), **File & AST Symbol Naming Conventions**, **Complexity Ratchet** (`max_cc`, `max_nesting`, `max_fn_lines`, `max_params`, `max_file_lines`), **Anti-Test-Gaming Guard**, **Symbol-level Module Import Graph Deadcode** (dead islands, facade re-exports, unused/unlisted npm deps, C# partial-class & static methods, Docker/CI/manifest entrypoint harvester), and **Baker Token-Stream Duplicate Detector** (`strict` / `mild` / `weak`, function-boundary isolated).
-- **Native Linter & Tool Config Inheritance (`inherit_tool_configs: sync | delegate | off`):** Automatically inherits thresholds, disables (`"off"`), and ignore patterns from **ESLint** (`.eslintrc.*`, `eslint.config.*`, `.eslintignore`, plus `codeguard sync-config` cache via `eslint --print-config`), **Biome**, **`.jscpd.json`**, **`knip.json`**, **Ruff/Flake8**, **Clippy**, **GolangCI**, and **`.editorconfig`** — plus custom external linters via `extra_checks` (`--deep`).
-- **Brownfield Ratchet Mode:** Snapshot existing legacy debt into `.codeguard/baseline.json` so you block **100% of NEW hardcode/bypass/deadcode** without breaking ongoing feature work.
+- **Multi-language built-in engines (7 Tree-sitter grammars):** Declarative YAML Hardcode/Convention Scanner, **Template Blueprints** (`required_patterns`, `forbidden_patterns`, `max_lines`, `golden_file`), **Tree-sitter AST Architecture Boundaries** (`forbid_imports`, runtime **`import-cycle`** detection), **File & AST Symbol Naming Conventions**, **Complexity & Structure Ratchet** (`max_cc`, `max_nesting`, `max_fn_lines`, `max_params`, `max_file_lines`, `max_imports`, `max_nested_callbacks`, `dir_fanout`), **AI Hygiene & Anti-Test-Gaming Guard** (`no-swallowed-error`, `no-double-assertion`, `no-secret-equality`, opt-in `no-historical-comment`, AST `test-no-assertion` & `test-conditional-assertion`), **Symbol-level Module Import Graph Deadcode** (dead islands, facade re-exports, unused/unlisted npm deps, C# partial-class & static methods, Docker/CI/manifest entrypoint harvester), and **Baker Token-Stream Duplicate Detector** (`strict` / `mild` / `weak`, function-boundary isolated, plus tiny `duplicate-helper` detection).
+- **Native Linter & Tool Config Inheritance (`inherit_tool_configs: sync | delegate | off`):** Automatically inherits thresholds, disables (`"off"`), and ignore patterns from **Oxlint** (`.oxlintrc.json`), **ESLint** (`.eslintrc.*`, `eslint.config.*`, `.eslintignore`, plus `codeguard sync-config` cache via `eslint --print-config`), **Biome**, **`.jscpd.json`**, **`knip.json`**, **Ruff/Flake8**, **Clippy**, **GolangCI**, and **`.editorconfig`** — plus custom external linters via `extra_checks` (`--deep`).
+- **Brownfield Ratchet Mode (Shrink-Only):** Snapshot existing legacy debt into `.codeguard/baseline.json` so you block **100% of NEW violations**, automatically report resolved stale baseline entries (`--strict-baseline` to enforce shrinking), and generate both `pre-commit` + `pre-push` Git hooks.
 - **Universal Plug-and-Play:** 1 binary → MCP over `stdio` (Cursor, Claude Code, Antigravity, VS Code, Windsurf, Codex CLI) + thin 1-line hook shims.
 
 ## Build & Install
@@ -41,6 +41,7 @@ codeguard sync-config
 
 # 3. Inspect current hardcode / deadcode / duplicate debt visually
 codeguard audit --format md
+codeguard audit --category deadcode,duplicate --strict-baseline
 
 # 4. Lock current debt into Baseline (enables Ratchet mode)
 codeguard baseline

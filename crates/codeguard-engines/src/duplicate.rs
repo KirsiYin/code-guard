@@ -1,7 +1,7 @@
 use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
 use codeguard_domain::config::{is_test_path, DuplicateConfig};
 use codeguard_domain::models::{
-    Category, DuplicateGroup, DuplicateLocation, Issue, ScannedFile, Severity,
+    AuditOptions, Category, DuplicateGroup, DuplicateLocation, Issue, ScannedFile, Severity,
 };
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
@@ -54,9 +54,11 @@ struct WindowHit {
 }
 
 /// Detect Type-1 and Type-2 (Baker relative-offset parameterized) duplicated code across all 7 languages.
+/// Keeps any duplicate group / tiny helper when at least one participating file matches `opts`.
 pub fn detect_duplicates(
     files: &[ScannedFile],
     cfg: &DuplicateConfig,
+    opts: &AuditOptions,
 ) -> (Vec<DuplicateGroup>, Vec<Issue>) {
     if !cfg.enabled {
         return (Vec::new(), Vec::new());
@@ -73,7 +75,11 @@ pub fn detect_duplicates(
         .collect();
 
     let raw_groups = group_duplicate_windows(hits, min_tokens);
-    build_expanded_reports(raw_groups, min_lines)
+    let (groups, mut issues) = build_expanded_reports(raw_groups, min_lines, opts);
+    if cfg.check_duplicate_helpers {
+        issues.extend(detect_duplicate_helpers(&target_files, opts));
+    }
+    (groups, issues)
 }
 
 fn is_non_prod_duplicate_path(rel_path: &str) -> bool {
@@ -725,6 +731,7 @@ fn merge_adjacent_groups(mut raw_groups: Vec<(String, Vec<WindowHit>)>) -> Vec<M
 fn build_expanded_reports(
     raw_groups: Vec<(String, Vec<WindowHit>)>,
     min_lines: usize,
+    opts: &AuditOptions,
 ) -> (Vec<DuplicateGroup>, Vec<Issue>) {
     let merged = merge_adjacent_groups(raw_groups);
     let mut claimed: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
@@ -749,15 +756,24 @@ fn build_expanded_reports(
                 .push((loc.start_line, loc.end_line));
         }
 
-        let primary = &fresh_locs[0];
+        let Some(matched_idx) = fresh_locs
+            .iter()
+            .position(|l| opts.matches_file(&item.workspace, &l.file))
+        else {
+            continue;
+        };
+        let anchor = &fresh_locs[0];
+        let primary = &fresh_locs[matched_idx];
         let line_count = primary.end_line.saturating_sub(primary.start_line) + 1;
         let other_files: Vec<String> = fresh_locs
             .iter()
-            .skip(1)
+            .enumerate()
+            .filter(|&(idx, _)| idx != matched_idx)
             .take(3)
-            .map(|l| format!("{}:{}", l.file, l.start_line))
+            .map(|(_, l)| format!("{}:{}", l.file, l.start_line))
             .collect();
-        let fp = fingerprint("builtin.duplicate-block", &primary.file, &item.hash);
+        // Deterministic fingerprint anchored on sorted first location
+        let fp = fingerprint("builtin.duplicate-block", &anchor.file, &item.hash);
 
         issues.push(Issue {
             id: format!("builtin.duplicate-block:{}:{}", primary.file, primary.start_line),
@@ -789,6 +805,250 @@ fn build_expanded_reports(
     }
 
     (groups, issues)
+}
+
+// ── Tiny Duplicate Helper Detection (1-5 line top-level helpers, same name + arity) ──
+
+const GENERIC_HELPER_NAMES: &[&str] = &[
+    "main", "init", "setup", "render", "handler", "index", "get", "set", "create", "update",
+    "delete", "remove", "add", "list", "find", "parse", "format", "validate", "build", "run",
+    "start", "stop", "close", "reset", "clear", "load", "save", "tostring", "valueof", "default",
+    "new", "from", "clone", "fmt", "drop", "eq", "cmp", "hash", "next", "map", "filter", "test",
+    "describe", "check", "apply", "resolve", "count", "emit", "noop", "cleanup", "dispose",
+    "teardown", "mounted", "created", "computed", "watch", "execute", "handle", "process",
+    "fetch", "submit", "cancel", "confirm", "toggle", "select", "search", "export", "import",
+];
+
+#[derive(Debug, Clone)]
+struct TinyHelperDef {
+    workspace: String,
+    file: String,
+    name: String,
+    arity: usize,
+    line: usize,
+    body_norm: String,
+}
+
+fn detect_duplicate_helpers(files: &[&ScannedFile], opts: &AuditOptions) -> Vec<Issue> {
+    let all_defs: Vec<TinyHelperDef> = files
+        .par_iter()
+        .flat_map(|f| extract_tiny_helpers(f))
+        .collect();
+
+    // Group by (workspace, name, arity, normalized_body) so only true Type-1/Type-2 clones match
+    let mut groups: HashMap<(String, String, usize, String), Vec<TinyHelperDef>> = HashMap::new();
+    for def in all_defs {
+        groups
+            .entry((
+                def.workspace.clone(),
+                def.name.clone(),
+                def.arity,
+                def.body_norm.clone(),
+            ))
+            .or_default()
+            .push(def);
+    }
+
+    let mut issues = Vec::new();
+    for ((ws, name, arity, _body_norm), mut defs) in groups {
+        defs.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
+        let distinct_files: HashSet<&str> = defs.iter().map(|d| d.file.as_str()).collect();
+        if distinct_files.len() < 2 {
+            continue;
+        }
+        let Some(matched_idx) = defs.iter().position(|d| opts.matches_file(&ws, &d.file)) else {
+            continue;
+        };
+        let anchor = &defs[0];
+        let primary = &defs[matched_idx];
+        let others: Vec<String> = defs
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| idx != matched_idx)
+            .map(|(_, d)| format!("{}:{}", d.file, d.line))
+            .collect();
+        let rule_id = "builtin.duplicate-helper";
+        let fp = fingerprint(rule_id, &anchor.file, &format!("{name}/{arity}"));
+        issues.push(Issue {
+            id: format!("{rule_id}:{}:{}", primary.file, primary.line),
+            rule_id: rule_id.into(),
+            category: Category::Duplicate,
+            severity: Severity::Warning,
+            workspace: ws,
+            file: primary.file.clone(),
+            line: primary.line,
+            message: format!(
+                "Tiny helper `{name}` ({arity} params) is defined in {} files with equivalent body: also at {}",
+                distinct_files.len(),
+                others.join(", ")
+            ),
+            snippet: Some(format!("helper `{name}` ({arity} params)")),
+            reuse_hint: Some(
+                "Consolidate this shared helper into a single common utility module and import it."
+                    .into(),
+            ),
+            fingerprint: fp,
+            in_baseline: false,
+        });
+    }
+    issues.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
+    issues
+}
+
+fn extract_tiny_helpers(file: &ScannedFile) -> Vec<TinyHelperDef> {
+    let mut out = Vec::new();
+    if file.lang == "vue" {
+        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        for (offset, script) in extract_vue_script_blocks(&file.content) {
+            collect_tiny_helpers_in_src(file, &script, lang.clone(), offset, &mut out);
+        }
+    } else if let Some(lang) = language_for_file(&file.rel_path, file.lang) {
+        collect_tiny_helpers_in_src(file, &file.content, lang, 0, &mut out);
+    }
+    out
+}
+
+fn collect_tiny_helpers_in_src(
+    file: &ScannedFile,
+    src: &str,
+    lang: Language,
+    line_offset: usize,
+    out: &mut Vec<TinyHelperDef>,
+) {
+    let mut parser = Parser::new();
+    if parser.set_language(&lang).is_err() {
+        return;
+    }
+    let Some(tree) = parser.parse(src, None) else { return };
+    let ctx = HelperScanCtx {
+        file,
+        bytes: src.as_bytes(),
+        line_offset,
+    };
+    let root = tree.root_node();
+    let mut cur = root.walk();
+    for ch in root.named_children(&mut cur) {
+        // Inspect direct top-level items (and exported wrappers)
+        let target = if ch.kind() == "export_statement" {
+            let mut ec = ch.walk();
+            ch.named_children(&mut ec).next().unwrap_or(ch)
+        } else {
+            ch
+        };
+        inspect_top_level_helper(target, &ctx, out);
+    }
+}
+
+struct HelperScanCtx<'a> {
+    file: &'a ScannedFile,
+    bytes: &'a [u8],
+    line_offset: usize,
+}
+
+fn inspect_top_level_helper(node: Node, ctx: &HelperScanCtx<'_>, out: &mut Vec<TinyHelperDef>) {
+    match node.kind() {
+        "function_declaration" | "function_definition" | "function_item" => {
+            if let Some(name) = node.child_by_field_name("name").map(|n| node_text(n, ctx.bytes))
+                && let Some(body) = node.child_by_field_name("body")
+            {
+                let arity = count_helper_params(node);
+                push_tiny_helper(ctx, node, name, arity, body, out);
+            }
+        }
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cur = node.walk();
+            for decl in node.named_children(&mut cur) {
+                if decl.kind() == "variable_declarator"
+                    && let Some(name) = decl.child_by_field_name("name").map(|n| node_text(n, ctx.bytes))
+                    && let Some(val) = decl.child_by_field_name("value")
+                    && matches!(val.kind(), "arrow_function" | "function_expression")
+                    && let Some(body) = val.child_by_field_name("body")
+                {
+                    let arity = count_helper_params(val);
+                    push_tiny_helper(ctx, decl, name, arity, body, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn count_helper_params(node: Node) -> usize {
+    let Some(params) = node.child_by_field_name("parameters") else {
+        return usize::from(node.child_by_field_name("parameter").is_some());
+    };
+    let mut cur = params.walk();
+    params
+        .named_children(&mut cur)
+        .filter(|c| !c.kind().contains("comment"))
+        .count()
+}
+
+fn normalize_helper_body(body: Node, bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut var_ids: HashMap<&str, usize> = HashMap::new();
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        if n.kind().contains("comment") {
+            continue;
+        }
+        if n.child_count() == 0 {
+            let txt = node_text(n, bytes).trim();
+            if txt.is_empty() {
+                continue;
+            }
+            match n.kind() {
+                "identifier" => {
+                    let next_id = var_ids.len();
+                    let id = *var_ids.entry(txt).or_insert(next_id);
+                    out.push_str(&format!("${id} "));
+                }
+                "string" | "string_fragment" | "string_literal" => out.push_str("$S "),
+                "number" | "integer" | "float" | "integer_literal" => out.push_str("$N "),
+                _ => {
+                    out.push_str(txt);
+                    out.push(' ');
+                }
+            }
+            continue;
+        }
+        let mut cur = n.walk();
+        let children: Vec<Node> = n.children(&mut cur).collect();
+        for ch in children.into_iter().rev() {
+            stack.push(ch);
+        }
+    }
+    out
+}
+
+fn push_tiny_helper(
+    ctx: &HelperScanCtx<'_>,
+    node: Node,
+    name: &str,
+    arity: usize,
+    body: Node,
+    out: &mut Vec<TinyHelperDef>,
+) {
+    let lines = node.end_position().row.saturating_sub(node.start_position().row) + 1;
+    if !(1..=5).contains(&lines) || name.len() < 4 {
+        return;
+    }
+    let low = name.to_lowercase();
+    if GENERIC_HELPER_NAMES.contains(&low.as_str()) {
+        return;
+    }
+    let body_norm = normalize_helper_body(body, ctx.bytes);
+    if body_norm.len() < 12 {
+        return;
+    }
+    out.push(TinyHelperDef {
+        workspace: ctx.file.workspace.clone(),
+        file: ctx.file.rel_path.clone(),
+        name: name.to_string(),
+        arity,
+        line: node.start_position().row + 1 + ctx.line_offset,
+        body_norm,
+    });
 }
 
 #[cfg(test)]
@@ -827,9 +1087,9 @@ export interface OrderDto {
             min_lines: 5,
             min_tokens: 18,
             skip_vue_template: true,
-            exclude_paths: vec![],
+            ..DuplicateConfig::default()
         };
-        let (groups, issues) = detect_duplicates(&files, &cfg);
+        let (groups, issues) = detect_duplicates(&files, &cfg, &AuditOptions::default());
         assert!(
             groups.is_empty() && issues.is_empty(),
             "pure DTO fields should not be flagged"
@@ -865,8 +1125,9 @@ export function computeDiscount(price: number, tier: string) {
             min_tokens: 18,
             skip_vue_template: true,
             exclude_paths: vec!["**/generated/**".into()],
+            ..DuplicateConfig::default()
         };
-        let (g2, i2) = detect_duplicates(&logic_files, &cfg_excl);
+        let (g2, i2) = detect_duplicates(&logic_files, &cfg_excl, &AuditOptions::default());
         assert!(
             g2.is_empty() && i2.is_empty(),
             "exclude_paths must skip matching files"
@@ -919,9 +1180,10 @@ export function computeInvoiceAmount(cost: number, level: string) {
             min_lines: 5,
             min_tokens: 20,
             skip_vue_template: true,
+            check_duplicate_helpers: true,
             exclude_paths: vec![],
         };
-        let (groups, issues) = detect_duplicates(&files, &mild_cfg);
+        let (groups, issues) = detect_duplicates(&files, &mild_cfg, &AuditOptions::default());
         assert!(
             !groups.is_empty() && !issues.is_empty(),
             "mild mode must catch Type-2 renamed/reformatted clone"
@@ -931,7 +1193,7 @@ export function computeInvoiceAmount(cost: number, level: string) {
             mode: "strict".into(),
             ..mild_cfg
         };
-        let (strict_groups, _) = detect_duplicates(&files, &strict_cfg);
+        let (strict_groups, _) = detect_duplicates(&files, &strict_cfg, &AuditOptions::default());
         assert!(
             strict_groups.is_empty(),
             "strict mode should NOT match renamed identifiers"

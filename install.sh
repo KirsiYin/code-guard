@@ -35,7 +35,7 @@ Options:
   --antigravity        Install native Antigravity plugin (.agents/plugins/codeguard/)
   --cursor             Install Cursor configs (.cursor/mcp.json + .cursor/hooks.json)
   --claude             Install Claude Code configs (.mcp.json + .claude/settings.local.json)
-  --with-git-hook      Create .githooks/codeguard-pre-commit.sh
+  --with-git-hook      Create .githooks/codeguard-pre-commit.sh & codeguard-pre-push.sh
   --preset <NAME>      Add project rule preset (repeatable): vi-i18n, rbac-routes, all
   --absolute-paths     Write local absolute binary/root paths into IDE configs (do not commit)
   --skip-build         Skip cargo build if `codeguard` binary is already installed
@@ -122,7 +122,18 @@ else
       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
       export PATH="$HOME/.cargo/bin:$PATH"
     else
-      echo "ERROR: 'cargo' not found. Re-run with --install-rust or install Rust from https://rustup.rs" >&2
+      echo "ERROR: 'cargo' not found. Re-run with --install-rust or install Rust 1.85+ from https://rustup.rs" >&2
+      exit 1
+    fi
+  fi
+
+  # Verify rustc >= 1.85 (required for Rust Edition 2024)
+  if command -v rustc >/dev/null 2>&1; then
+    RUSTC_VER="$(rustc --version | awk '{print $2}')"
+    RUSTC_MAJOR="$(echo "$RUSTC_VER" | cut -d. -f1)"
+    RUSTC_MINOR="$(echo "$RUSTC_VER" | cut -d. -f2)"
+    if [[ "$RUSTC_MAJOR" -lt 1 ]] || { [[ "$RUSTC_MAJOR" -eq 1 ]] && [[ "$RUSTC_MINOR" -lt 85 ]]; }; then
+      echo "ERROR: Rust $RUSTC_VER detected, but CodeGuard requires Rust >= 1.85 (Edition 2024). Run: rustup update stable" >&2
       exit 1
     fi
   fi

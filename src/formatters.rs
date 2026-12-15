@@ -2,23 +2,7 @@ use codeguard_app::navigation_service::{ComplexityReportResult, OutlineResult};
 use codeguard_domain::models::{AuditReport, Category, Issue, ReferenceHit, Severity};
 use std::collections::BTreeMap;
 
-pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> String {
-    let mut out = String::new();
-    let status = if report.passed { "PASS" } else { "FAIL" };
-
-    out.push_str(&format!(
-        "# CodeGuard Audit Report [{}] ({} ms)\n\n",
-        status, report.duration_ms
-    ));
-    out.push_str(&format!(
-        "- **Mode:** `{}` | **Files scanned:** {} | **Total findings:** {} (New: **{}**, Baseline: {})\n\n",
-        report.mode,
-        report.total_files,
-        report.total_issues,
-        report.new_issues,
-        report.baseline_issues
-    ));
-
+fn append_workspace_table(out: &mut String, report: &AuditReport) {
     out.push_str("## 1. Tổng Quan Theo Workspace\n\n");
     out.push_str("| Workspace | Stack | Files | Errors | Warnings | Hardcode | Deadcode | Duplicate | New | Baseline |\n");
     out.push_str("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
@@ -28,19 +12,9 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
         let dp = w.by_category.get("duplicate").copied().unwrap_or(0);
         out.push_str(&format!(
             "| `{}` | `{}` | {} | {} | {} | {} | {} | {} | **{}** | {} |\n",
-            w.name,
-            w.stack,
-            w.files_scanned,
-            w.errors,
-            w.warnings,
-            hc,
-            dc,
-            dp,
-            w.new_issues,
-            w.baseline_issues
+            w.name, w.stack, w.files_scanned, w.errors, w.warnings, hc, dc, dp, w.new_issues, w.baseline_issues
         ));
     }
-
     if !report.top_rules.is_empty() {
         out.push_str("\n## 2. Top Vi Phạm Phổ Biến Nhất\n\n");
         out.push_str("| Rule ID | Số lượng |\n|---|---:|\n");
@@ -48,6 +22,32 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
             out.push_str(&format!("| `{rule}` | {count} |\n"));
         }
     }
+}
+
+pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> String {
+    let mut out = String::new();
+    let status = if report.passed { "PASS" } else { "FAIL" };
+
+    out.push_str(&format!(
+        "# CodeGuard Audit Report [{}] ({} ms)\n\n",
+        status, report.duration_ms
+    ));
+    out.push_str(&format!(
+        "- **Mode:** `{}` | **Files scanned:** {} | **Total findings:** {} (New: **{}**, Baseline: {})\n",
+        report.mode,
+        report.total_files,
+        report.total_issues,
+        report.new_issues,
+        report.baseline_issues
+    ));
+    if report.stale_baseline_count > 0 {
+        out.push_str(&format!(
+            "- **Baseline shrink hint:** {} resolved baseline entry(ies) can be removed — run `codeguard baseline` to lock in lower debt.\n",
+            report.stale_baseline_count
+        ));
+    }
+    out.push('\n');
+    append_workspace_table(&mut out, report);
 
     let categories = [
         (Category::Bypass, "3. Anti-Bypass & Security"),
@@ -116,6 +116,7 @@ pub fn format_compact_llm_json(report: &AuditReport, max_issues: usize) -> Strin
         "total_issues": report.total_issues,
         "new_issues": report.new_issues,
         "baseline_issues": report.baseline_issues,
+        "stale_baseline_count": report.stale_baseline_count,
         "top_rules": report.top_rules.iter().take(8).collect::<Vec<_>>(),
         "actionable_issues": blocking.iter().map(|i| serde_json::json!({
             "rule": i.rule_id,

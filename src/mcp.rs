@@ -245,13 +245,14 @@ fn audit_tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "codeguard_audit_debt",
-            "description": "Generate a human-readable technical debt report (hardcode, deadcode, duplicates, conventions) for a path or the whole repository.",
+            "description": "Generate a human-readable technical debt report (hardcode, deadcode, duplicates, conventions, security) for a path or the whole repository.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Optional subpath filter (e.g. 'app/backend', 'app/frontend/src/views')" },
-                    "category": { "type": "string", "description": "Optional filter: all, hardcode, deadcode, duplicate, convention, security" },
-                    "format": { "type": "string", "description": "'md' (default, human readable) or 'json' (compact)" }
+                    "category": { "type": "string", "description": "Optional filter (comma-separated supported): all, hardcode, deadcode, duplicate, convention, security" },
+                    "format": { "type": "string", "description": "'md' (default, human readable) or 'json' (compact)" },
+                    "strict_baseline": { "type": "boolean", "description": "Fail when resolved stale entries exist in .codeguard/baseline.json (shrink-only debt enforcement). Default false." }
                 }
             }
         }),
@@ -488,12 +489,17 @@ fn tool_audit_debt(
     let path = args.get("path").and_then(|v| v.as_str());
     let category = args.get("category").and_then(|v| v.as_str());
     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("md");
+    let strict_baseline = args
+        .get("strict_baseline")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let report = AuditService::audit_repo(
         root,
         cfg,
         &AuditOptions {
             path_filter: path,
             category_filter: category,
+            strict_baseline,
             ..Default::default()
         },
     )?;

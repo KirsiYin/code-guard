@@ -67,7 +67,7 @@ enum Commands {
         /// Filter by workspace name
         #[arg(long)]
         workspace: Option<String>,
-        /// Filter by category: all | hardcode | deadcode | duplicate | convention | security
+        /// Filter by category (comma-separated supported): all | hardcode | deadcode | duplicate | convention | security
         #[arg(long, default_value = "all")]
         category: String,
         /// Output format: md | json
@@ -79,6 +79,9 @@ enum Commands {
         /// Also run deep compiler / stack lint checks
         #[arg(long)]
         deep: bool,
+        /// Fail if `.codeguard/baseline.json` contains stale resolved entries (enforces shrink-only debt)
+        #[arg(long)]
+        strict_baseline: bool,
     },
     /// Snapshot current issues into .codeguard/baseline.json (enables Ratchet mode)
     Baseline,
@@ -193,14 +196,10 @@ pub fn run() -> Result<ExitCode> {
             presets,
             absolute_paths,
         } => {
-            let msg = GovernanceService::init(
-                &root,
-                with_git_hook,
-                antigravity,
-                &presets,
-                absolute_paths,
-            )?;
-            println!("{msg}");
+            println!(
+                "{}",
+                GovernanceService::init(&root, with_git_hook, antigravity, &presets, absolute_paths)?
+            );
             Ok(ExitCode::SUCCESS)
         }
         Commands::Serve => {
@@ -218,15 +217,18 @@ pub fn run() -> Result<ExitCode> {
             format,
             max_items,
             deep,
-        } => cmd_audit(
-            &root,
-            path.as_deref(),
-            workspace.as_deref(),
-            &category,
-            &format,
-            max_items,
-            deep,
-        ),
+            strict_baseline,
+        } => {
+            let opts = AuditOptions {
+                path_filter: path.as_deref(),
+                workspace_filter: workspace.as_deref(),
+                category_filter: Some(&category),
+                include_deep: deep,
+                strict_baseline,
+                ..Default::default()
+            };
+            cmd_audit(&root, opts, &format, max_items)
+        }
         Commands::Baseline => cmd_baseline(&root),
         Commands::SyncConfig => {
             let msg = GovernanceService::sync_tool_configs(&root)?;
@@ -282,21 +284,11 @@ pub fn run() -> Result<ExitCode> {
 
 fn cmd_audit(
     root: &Path,
-    path: Option<&str>,
-    workspace: Option<&str>,
-    category: &str,
+    opts: AuditOptions<'_>,
     format: &str,
     max_items: usize,
-    deep: bool,
 ) -> Result<ExitCode> {
     let cfg = GovernanceService::load_config(root)?;
-    let opts = AuditOptions {
-        path_filter: path,
-        workspace_filter: workspace,
-        category_filter: Some(category),
-        include_deep: deep,
-        ..Default::default()
-    };
     let rep = AuditService::audit_repo(root, &cfg, &opts)?;
     if format == "json" {
         println!("{}", format_compact_llm_json(&rep, max_items));

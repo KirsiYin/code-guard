@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{create_dir_with_context, write_file_with_context, InfraError, Result};
 use codeguard_domain::config::CodeguardConfig;
 use std::env;
 use std::fs;
@@ -13,7 +13,7 @@ fn write_rule_if_missing(
 ) -> Result<()> {
     let f = rules_dir.join(filename);
     if !f.exists() {
-        fs::write(&f, content)?;
+        write_file_with_context(&f, content)?;
         actions.push(label.to_string());
     }
     Ok(())
@@ -26,7 +26,7 @@ fn write_starter_rules(
     actions: &mut Vec<String>,
 ) -> Result<()> {
     let rules_dir = root.join(".codeguard/rules");
-    fs::create_dir_all(&rules_dir)?;
+    create_dir_with_context(&rules_dir)?;
 
     let has_js_ts = cfg
         .workspaces
@@ -157,14 +157,14 @@ fn write_ide_adapters(
     actions: &mut Vec<String>,
 ) -> Result<()> {
     let adapters_dir = root.join(".codeguard/adapters");
-    fs::create_dir_all(&adapters_dir)?;
+    create_dir_with_context(&adapters_dir)?;
 
-    fs::write(
-        adapters_dir.join("mcp.json"),
+    write_file_with_context(
+        &adapters_dir.join("mcp.json"),
         serde_json::to_string_pretty(mcp_json)?,
     )?;
-    fs::write(
-        adapters_dir.join("antigravity-hooks.json"),
+    write_file_with_context(
+        &adapters_dir.join("antigravity-hooks.json"),
         serde_json::to_string_pretty(agy_hooks)?,
     )?;
 
@@ -175,8 +175,8 @@ fn write_ide_adapters(
             "beforeShellExecution": [{ "command": format!("{} hook pre-edit", hook_bin) }]
         }
     });
-    fs::write(
-        adapters_dir.join("cursor-hooks.json"),
+    write_file_with_context(
+        &adapters_dir.join("cursor-hooks.json"),
         serde_json::to_string_pretty(&cursor_hooks)?,
     )?;
 
@@ -195,15 +195,15 @@ fn write_ide_adapters(
             }]
         }
     });
-    fs::write(
-        adapters_dir.join("claude-hooks.json"),
+    write_file_with_context(
+        &adapters_dir.join("claude-hooks.json"),
         serde_json::to_string_pretty(&claude_hooks)?,
     )?;
 
     let readme = ADAPTERS_README_TEMPLATE
         .replace("{bin}", bin_cmd)
         .replace("{hook_bin}", hook_bin);
-    fs::write(adapters_dir.join("README.md"), readme)?;
+    write_file_with_context(&adapters_dir.join("README.md"), readme)?;
     actions.push("Generated IDE/CLI plug-and-play adapters in .codeguard/adapters/".to_string());
     Ok(())
 }
@@ -216,25 +216,45 @@ fn write_antigravity_plugin(
 ) -> Result<()> {
     let plugin_dir = root.join(".agents/plugins/codeguard");
     let plugin_rules_dir = plugin_dir.join("rules");
-    fs::create_dir_all(&plugin_rules_dir)?;
+    create_dir_with_context(&plugin_rules_dir)?;
 
-    fs::write(
-        plugin_dir.join("plugin.json"),
+    write_file_with_context(
+        &plugin_dir.join("plugin.json"),
         serde_json::to_string_pretty(&serde_json::json!({ "name": "codeguard" }))?,
     )?;
-    fs::write(
-        plugin_dir.join("mcp_config.json"),
+    write_file_with_context(
+        &plugin_dir.join("mcp_config.json"),
         serde_json::to_string_pretty(mcp_json)?,
     )?;
-    fs::write(
-        plugin_dir.join("hooks.json"),
+    write_file_with_context(
+        &plugin_dir.join("hooks.json"),
         serde_json::to_string_pretty(agy_hooks)?,
     )?;
-    fs::write(plugin_rules_dir.join("AGENTS.md"), ANTIGRAVITY_PLUGIN_RULE)?;
+    write_file_with_context(&plugin_rules_dir.join("AGENTS.md"), ANTIGRAVITY_PLUGIN_RULE)?;
     actions.push(
         "Installed native Antigravity plugin at .agents/plugins/codeguard/ (plugin.json + mcp_config.json + hooks.json + rules/AGENTS.md)"
             .to_string(),
     );
+    Ok(())
+}
+
+fn write_executable_hook(path: &Path, content: &str) -> Result<()> {
+    write_file_with_context(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path)
+            .map_err(|source| InfraError::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).map_err(|source| InfraError::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
     Ok(())
 }
 
@@ -245,23 +265,32 @@ fn write_git_pre_commit_hook(
     actions: &mut Vec<String>,
 ) -> Result<()> {
     let githooks_dir = root.join(".githooks");
-    fs::create_dir_all(&githooks_dir)?;
-    let hook_file = githooks_dir.join("codeguard-pre-commit.sh");
-    let script = if absolute_paths {
+    create_dir_with_context(&githooks_dir)?;
+
+    let pre_commit_file = githooks_dir.join("codeguard-pre-commit.sh");
+    let pre_commit_script = if absolute_paths {
         format!("#!/usr/bin/env sh\nset -e\n\"{bin_cmd}\" hook pre-commit\n")
     } else {
         "#!/usr/bin/env sh\nset -e\nexport PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:$PATH\"\ncodeguard hook pre-commit\n"
             .to_string()
     };
-    fs::write(&hook_file, script)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&hook_file)?.permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&hook_file, perms)?;
-    }
+    write_executable_hook(&pre_commit_file, &pre_commit_script)?;
     actions.push("Created .githooks/codeguard-pre-commit.sh (executable)".to_string());
+
+    let pre_push_file = githooks_dir.join("codeguard-pre-push.sh");
+    let pre_push_script = if absolute_paths {
+        format!(
+            "#!/usr/bin/env sh\nset -e\n\"{bin_cmd}\" audit --category deadcode,duplicate --format md\n"
+        )
+    } else {
+        "#!/usr/bin/env sh\nset -e\nexport PATH=\"$HOME/.cargo/bin:$HOME/.local/bin:$PATH\"\ncodeguard audit --category deadcode,duplicate --format md\n"
+            .to_string()
+    };
+    write_executable_hook(&pre_push_file, &pre_push_script)?;
+    actions.push(
+        "Created .githooks/codeguard-pre-push.sh (executable; runs deadcode + duplicate before push)"
+            .to_string(),
+    );
     Ok(())
 }
 
@@ -290,7 +319,7 @@ pub fn write_init_artifacts(
 
     let cfg_path = root.join(".codeguard.yml");
     if !cfg_path.exists() {
-        fs::write(&cfg_path, yaml_serde::to_string(cfg)?)?;
+        write_file_with_context(&cfg_path, yaml_serde::to_string(cfg)?)?;
         actions.push("Created .codeguard.yml (auto-detected workspaces & stacks)".to_string());
     } else {
         actions.push("Kept existing .codeguard.yml".to_string());

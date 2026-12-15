@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Typed infrastructure errors returned by `codeguard-infra`.
@@ -42,3 +42,17 @@ pub enum InfraError {
 }
 
 pub type Result<T> = std::result::Result<T, InfraError>;
+
+pub(crate) fn write_file_with_context(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
+    std::fs::write(path, content).map_err(|source| InfraError::WriteFile {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub(crate) fn create_dir_with_context(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path).map_err(|source| InfraError::WriteFile {
+        path: path.to_path_buf(),
+        source,
+    })
+}

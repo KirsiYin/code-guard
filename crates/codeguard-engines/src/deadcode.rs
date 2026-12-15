@@ -13,20 +13,28 @@ pub fn detect_deadcode(
     sym_index: &SymbolIndex,
     cfg: &DeadcodeConfig,
     external_refs: &ExternalRefs,
+    prebuilt_graph: Option<&ModuleGraph>,
 ) -> Vec<Issue> {
     if !cfg.enabled {
         return Vec::new();
     }
+    let owned_graph;
+    let graph = match prebuilt_graph {
+        Some(g) => g,
+        None => {
+            owned_graph = ModuleGraph::build(files, external_refs);
+            &owned_graph
+        }
+    };
 
     let entrypoints = build_globset(&cfg.entrypoints);
-    let graph = ModuleGraph::build(files, external_refs);
     let mut issues = Vec::new();
 
     if cfg.check_orphan_files {
         issues.extend(detect_orphan_files(
             files,
             sym_index,
-            &graph,
+            graph,
             entrypoints.as_ref(),
             external_refs,
             cfg.production_only,
@@ -42,7 +50,7 @@ pub fn detect_deadcode(
     if cfg.check_unused_exports {
         issues.extend(detect_unused_exports(
             sym_index,
-            &graph,
+            graph,
             entrypoints.as_ref(),
             external_refs,
             &reported_orphans,
@@ -59,7 +67,7 @@ pub fn detect_deadcode(
     if cfg.check_unused_deps {
         issues.extend(detect_unused_and_unlisted_dependencies(
             files,
-            &graph,
+            graph,
             external_refs,
             &cfg.ignore_deps,
         ));

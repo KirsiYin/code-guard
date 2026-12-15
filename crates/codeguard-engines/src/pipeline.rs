@@ -1,4 +1,4 @@
-use crate::ast::{check_file_complexity_issues, detect_hardcoded_fallbacks};
+use crate::ast::{check_file_complexity_issues, check_file_hygiene, detect_hardcoded_fallbacks};
 use crate::constants::{check_file_constants, ConstantIndex};
 use crate::deadcode::detect_unused_imports_for_file;
 use crate::naming::check_file_naming;
@@ -21,6 +21,7 @@ pub fn analyze_single_file(
     issues.extend(check_file_architecture(file, &cfg.architecture));
     issues.extend(check_file_naming(file, &cfg.naming));
     issues.extend(detect_hardcoded_fallbacks(file));
+    issues.extend(check_file_hygiene(file, &cfg.rules));
     issues.extend(check_file_complexity_issues(file, &cfg.complexity));
 
     if cfg.constants.enabled {

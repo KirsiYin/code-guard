@@ -484,3 +484,59 @@ fn typed_infra_errors_match_cleanly() {
     fs::write(r.join(".codeguard.yml"), "version: [invalid: yaml").unwrap();
     assert!(matches!(load_or_detect(r), Err(InfraError::YamlParse { .. })));
 }
+
+#[test]
+fn v013_oxlint_inheritance_and_pre_push_hook_generation() {
+    use codeguard_infra::config_repo::auto_detect;
+    use codeguard_infra::init_writer::write_init_artifacts;
+    use codeguard_infra::tool_config_loader::{apply_tool_policy, load_all_workspace_tool_policies};
+
+    let tmp = TempDir::new("oxlint_prepush");
+    let r = tmp.path();
+    fs::create_dir_all(r.join("web/src")).unwrap();
+    fs::write(
+        r.join("web/.oxlintrc.json"),
+        r#"{
+  // Oxlint config
+  "rules": {
+    "complexity": ["error", 16],
+    "eslint/max-lines": ["warn", { "max": 420 }],
+    "max-nested-callbacks": ["error", 3],
+    "import/max-dependencies": ["warn", { "max": 22 }],
+    "no-console": "off"
+  },
+  "ignorePatterns": ["**/dist/**", "**/*.generated.*"]
+}"#,
+    )
+    .unwrap();
+
+    let mut cfg = auto_detect(r);
+    cfg.workspaces = vec![WorkspaceConfig {
+        name: "web".into(),
+        root: "web".into(),
+        stack: "ts-react".into(),
+        solution: None,
+        golden_examples: BTreeMap::new(),
+        reuse_roots: vec![],
+        standards_docs: vec![],
+        extra_checks: vec![],
+        ignore_paths: vec![],
+    }];
+
+    let policies = load_all_workspace_tool_policies(r, &cfg);
+    let pol = policies.get("web").expect("oxlint policy");
+    let (eff, disabled) = apply_tool_policy(&cfg, pol);
+    assert_eq!(eff.complexity.max_cc, 16);
+    assert_eq!(eff.complexity.max_file_lines, Some(420));
+    assert_eq!(eff.complexity.max_nested_callbacks, Some(3));
+    assert_eq!(eff.complexity.max_imports, Some(22));
+    assert!(eff.complexity.exclude_paths.iter().any(|p| p == "**/*.generated.*"));
+    assert!(disabled.contains(&"js.console-debug-leftover".to_string()));
+
+    let summary = write_init_artifacts(r, &cfg, true, false, &[], false).unwrap();
+    assert!(r.join(".githooks/codeguard-pre-commit.sh").is_file());
+    assert!(r.join(".githooks/codeguard-pre-push.sh").is_file());
+    let pre_push = fs::read_to_string(r.join(".githooks/codeguard-pre-push.sh")).unwrap();
+    assert!(pre_push.contains("deadcode,duplicate"));
+    assert!(summary.contains("codeguard-pre-push.sh"));
+}

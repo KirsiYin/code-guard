@@ -176,6 +176,9 @@ pub struct AuditReport {
     pub total_issues: usize,
     pub new_issues: usize,
     pub baseline_issues: usize,
+    /// Fingerprints present in `.codeguard/baseline.json` that no longer exist in the codebase (debt paid down).
+    #[serde(default)]
+    pub stale_baseline_count: usize,
     pub passed: bool,
     pub workspaces: Vec<WorkspaceStats>,
     pub issues: Vec<Issue>,
@@ -190,6 +193,33 @@ pub struct AuditOptions<'a> {
     pub only_files: Option<&'a HashSet<String>>,
     pub include_deep: bool,
     pub workspace_filter: Option<&'a str>,
+    /// Fail audit when stale entries exist in baseline.json that can be shrunk.
+    pub strict_baseline: bool,
+}
+
+impl AuditOptions<'_> {
+    /// Returns true if a file `(workspace, rel_path)` falls within the active workspace, path, and `only_files` scope.
+    pub fn matches_file(&self, workspace: &str, rel_path: &str) -> bool {
+        if let Some(ws) = self.workspace_filter
+            && !ws.is_empty()
+            && ws != "all"
+            && !workspace.eq_ignore_ascii_case(ws)
+        {
+            return false;
+        }
+        if let Some(pf) = self.path_filter
+            && !pf.is_empty()
+            && !rel_path.contains(pf)
+        {
+            return false;
+        }
+        if let Some(only) = self.only_files
+            && !only.contains(rel_path)
+        {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +266,10 @@ pub struct InheritedToolPolicy {
     pub max_params: Option<Option<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_file_lines: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_imports: Option<Option<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nested_callbacks: Option<Option<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dup_min_lines: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

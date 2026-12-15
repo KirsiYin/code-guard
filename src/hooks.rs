@@ -149,9 +149,10 @@ fn handle_post_edit(
         return Ok(0);
     }
 
-    let summary_lines: Vec<String> = actionable
+    const MAX_HOOK_LINES: usize = 30;
+
+    let raw_lines: Vec<String> = actionable
         .iter()
-        .take(10)
         .map(|i| {
             format!(
                 "- [{}] `{}` line {}: {} {}",
@@ -161,18 +162,25 @@ fn handle_post_edit(
                 i.message,
                 i.reuse_hint
                     .as_ref()
-                    .map(|h| format!("(Hint: {h})"))
+                    .map(|h| format!("(Fix: {h})"))
                     .unwrap_or_default()
             )
         })
         .collect();
+    let shown = raw_lines.iter().take(MAX_HOOK_LINES).cloned().collect::<Vec<_>>();
+    let overflow = if raw_lines.len() > MAX_HOOK_LINES {
+        format!("\n... and {} more violation(s)", raw_lines.len() - MAX_HOOK_LINES)
+    } else {
+        String::new()
+    };
 
     if client == HookClient::Antigravity {
         let notice = format!(
-            "File `{}` was updated, BUT CodeGuard detected {} new issue(s) to fix:\n{}",
+            "File `{}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{}{}",
             res.file,
             actionable.len(),
-            summary_lines.join("\n")
+            shown.join("\n"),
+            overflow
         );
         println!("{}", json!({ "overwriteResult": notice }));
         return Ok(0);
@@ -182,7 +190,9 @@ fn handle_post_edit(
         "hook": "post-edit",
         "file": res.file,
         "passed": res.passed,
-        "new_violations": actionable.iter().map(|i| json!({
+        "instruction": "Fix the code (no disable comments); follow each reuse_hint.",
+        "total_new_violations": actionable.len(),
+        "new_violations": actionable.iter().take(MAX_HOOK_LINES).map(|i| json!({
             "rule": i.rule_id,
             "severity": i.severity,
             "line": i.line,

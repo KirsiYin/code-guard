@@ -379,6 +379,7 @@ function unusedPrivateFn() { return 1; }
         &idx,
         &DeadcodeConfig::default(),
         &codeguard_domain::models::ExternalRefs::default(),
+        None,
     );
     assert!(dead.iter().any(|i| i.rule_id == "builtin.orphan-file" && i.file.contains("orphanHelper")));
     assert!(dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("unusedExportFn")));
@@ -400,6 +401,7 @@ function unusedPrivateFn() { return 1; }
             exclude_paths: vec![],
             ..DuplicateConfig::default()
         },
+        &AuditOptions::default(),
     );
     assert_eq!(groups.len(), 1);
     assert_eq!(dup_issues.len(), 1);
@@ -519,7 +521,7 @@ fn import_graph_catches_dead_islands_test_only_barrels_multi_lang_and_respects_d
     };
 
     let idx = SymbolIndex::build(&files);
-    let dead = detect_deadcode(&files, &idx, &cfg, &ext);
+    let dead = detect_deadcode(&files, &idx, &cfg, &ext, None);
 
     let has = |rule: &str, needle: &str| {
         dead.iter()
@@ -591,17 +593,19 @@ def process_order(rows, cap):
         min_lines: 5,
         min_tokens: 20,
         skip_vue_template: true,
-        exclude_paths: vec![],
+        ..DuplicateConfig::default()
     };
     let (cs_groups, _) = detect_duplicates(
         &[make_file("A.cs", "cs", cs_a), make_file("B.cs", "cs", cs_b)],
         &cfg,
+        &AuditOptions::default(),
     );
     assert_eq!(cs_groups.len(), 1, "C# Type-2 renamed clone must be caught");
 
     let (py_groups, _) = detect_duplicates(
         &[make_file("a.py", "py", py_a), make_file("b.py", "py", py_b)],
         &cfg,
+        &AuditOptions::default(),
     );
     assert_eq!(py_groups.len(), 1, "Python Type-2 renamed clone must be caught");
 }
@@ -654,7 +658,7 @@ fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_
     };
 
     let idx = SymbolIndex::build(&files);
-    let dead = detect_deadcode(&files, &idx, &dcfg, &ext);
+    let dead = detect_deadcode(&files, &idx, &dcfg, &ext, None);
 
     assert!(
         !dead.iter().any(|i| i.rule_id == "builtin.orphan-file" && i.file == "vite.config.ts"),
@@ -743,7 +747,7 @@ fn v011_facade_reexports_and_custom_alias_css_assets_have_zero_false_positives()
 
     let dcfg = DeadcodeConfig::default();
     let idx = SymbolIndex::build(&files);
-    let dead = detect_deadcode(&files, &idx, &dcfg, &ext);
+    let dead = detect_deadcode(&files, &idx, &dcfg, &ext, None);
 
     assert!(
         !dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("getTotalKg")),
@@ -803,7 +807,7 @@ public class LimsController {
         min_lines: 5,
         min_tokens: 18,
         skip_vue_template: true,
-        exclude_paths: vec![],
+        ..DuplicateConfig::default()
     };
     let (ctrl_groups, _) = detect_duplicates(
         &[
@@ -811,6 +815,7 @@ public class LimsController {
             make_file("LimsController.cs", "cs", ctrl_b),
         ],
         &dup_cfg,
+        &AuditOptions::default(),
     );
     assert!(
         ctrl_groups.is_empty(),
@@ -848,7 +853,7 @@ public class LimsController {
     let mut ext = ExternalRefs::default();
     ext.path_aliases.push(("@/".into(), "src/".into()));
     let fe_idx = SymbolIndex::build(&fe_files);
-    let fe_dead = detect_deadcode(&fe_files, &fe_idx, &DeadcodeConfig::default(), &ext);
+    let fe_dead = detect_deadcode(&fe_files, &fe_idx, &DeadcodeConfig::default(), &ext, None);
 
     assert!(
         fe_dead.iter().any(|i| i.file == "src/shared.ts" && i.message.contains("categoryRank")),
@@ -891,7 +896,7 @@ public class LimsController {
         ),
     ];
     let cs_idx = SymbolIndex::build(&cs_files);
-    let cs_dead = detect_deadcode(&cs_files, &cs_idx, &DeadcodeConfig::default(), &ExternalRefs::default());
+    let cs_dead = detect_deadcode(&cs_files, &cs_idx, &DeadcodeConfig::default(), &ExternalRefs::default(), None);
 
     assert!(
         cs_dead.iter().any(|i| i.rule_id == "ast.unused-private-fn" && i.message.contains("DeadPartialHelper")),
@@ -912,5 +917,312 @@ public class LimsController {
     assert!(
         !cs_dead.iter().any(|i| i.message.contains("UsedStatic")),
         "used public static method must stay alive"
+    );
+}
+
+#[test]
+fn v013_ai_hygiene_escape_hatches_and_fake_tests() {
+    use codeguard_engines::ast::check_file_hygiene;
+
+    let prod_ts = make_file(
+        "src/auth.ts",
+        "ts",
+        r#"
+export function badGuards(raw: string, expectedHmac: string, actual: string) {
+  try { JSON.parse(raw); } catch (e) {}
+  try { JSON.parse(raw); } catch (e) { /* best-effort: fallback below */ }
+  Promise.resolve().catch(() => undefined);
+  // best-effort: background telemetry
+  Promise.resolve().catch(() => {});
+  const x = (raw as unknown as number);
+  const bad = expectedHmac === actual;
+  const okLiteral = expectedHmac === "";
+  // previously used to store raw tokens
+  return { x, bad, okLiteral };
+}
+"#,
+    );
+    let mut rcfg = RulesConfig::default();
+    let issues = check_file_hygiene(&prod_ts, &rcfg);
+    let swallowed: Vec<_> = issues
+        .iter()
+        .filter(|i| i.rule_id == "builtin.no-swallowed-error")
+        .collect();
+    assert_eq!(swallowed.len(), 2, "must catch empty catch + noop .catch, skipping commented ones");
+    assert!(issues.iter().any(|i| i.rule_id == "builtin.no-double-assertion"));
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|i| i.rule_id == "builtin.no-secret-equality")
+            .count(),
+        1,
+        "must flag expectedHmac === actual, not literal comparison"
+    );
+    assert!(
+        !issues.iter().any(|i| i.rule_id == "builtin.no-historical-comment"),
+        "historical comment check is opt-in"
+    );
+
+    rcfg.enable_historical_comments = true;
+    let issues_hist = check_file_hygiene(&prod_ts, &rcfg);
+    assert!(issues_hist.iter().any(|i| i.rule_id == "builtin.no-historical-comment"));
+
+    // AST Anti-Fake-Test checks
+    let test_ts = make_file(
+        "src/auth.spec.ts",
+        "ts",
+        r#"
+function assertValid(v: number) { expect(v).toBeGreaterThan(0); }
+
+it("empty test", () => {
+  const x = 1 + 1;
+});
+
+it("helper asserted", () => {
+  assertValid(5);
+});
+
+it("conditional assertion", () => {
+  const flag = true;
+  if (flag) {
+    expect(flag).toBe(true);
+  }
+});
+
+it("guard throw allowed", () => {
+  const val: number | null = 42;
+  if (!val) throw new Error("missing");
+  expect(val).toBe(42);
+});
+"#,
+    );
+    let test_issues = check_file_hygiene(&test_ts, &RulesConfig::default());
+    assert!(test_issues
+        .iter()
+        .any(|i| i.rule_id == "builtin.test-no-assertion" && i.message.contains("empty test")));
+    assert!(!test_issues
+        .iter()
+        .any(|i| i.rule_id == "builtin.test-no-assertion" && i.message.contains("helper asserted")));
+    assert!(test_issues.iter().any(|i| {
+        i.rule_id == "builtin.test-conditional-assertion" && i.message.contains("conditional assertion")
+    }));
+    assert!(!test_issues
+        .iter()
+        .any(|i| i.message.contains("guard throw allowed")));
+}
+
+#[test]
+fn v013_import_cycles_tiny_helpers_and_size_metrics() {
+    use codeguard_domain::models::ExternalRefs;
+    use codeguard_engines::ast::{check_dir_fanout, check_file_complexity_issues};
+    use codeguard_engines::duplicate::detect_duplicates;
+    use codeguard_engines::import_graph::ModuleGraph;
+
+    // 1. Runtime cycle vs TS type-only cycle
+    let cycle_files = vec![
+        make_file("src/a.ts", "ts", "import { b } from './b';\nexport const a = () => b();\n"),
+        make_file("src/b.ts", "ts", "import { a } from './a';\nexport const b = () => a();\n"),
+        make_file("src/ta.ts", "ts", "import type { TB } from './tb';\nexport type TA = { b?: TB };\n"),
+        make_file("src/tb.ts", "ts", "import type { TA } from './ta';\nexport type TB = { a?: TA };\n"),
+    ];
+    let graph = ModuleGraph::build(&cycle_files, &ExternalRefs::default());
+    let cycles = graph.detect_import_cycles(&cycle_files, &AuditOptions::default());
+    assert_eq!(cycles.len(), 1, "only runtime cycle (a <-> b) must be reported, not import type cycle");
+    assert_eq!(cycles[0].rule_id, "builtin.import-cycle");
+    assert!(cycles[0].message.contains("src/a.ts") && cycles[0].message.contains("src/b.ts"));
+
+    // 2. Tiny duplicate helper across 2 files
+    let helper_files = vec![
+        make_file(
+            "src/orders.ts",
+            "ts",
+            "export const formatOrderCode = (code: string) => code.trim().toUpperCase().replace(/\\s+/g, '-');\n",
+        ),
+        make_file(
+            "src/invoices.ts",
+            "ts",
+            "export const formatOrderCode = (raw: string) => raw.trim().toUpperCase().replace(/\\s+/g, '-');\n",
+        ),
+    ];
+    let (_, dup_issues) =
+        detect_duplicates(&helper_files, &DuplicateConfig::default(), &AuditOptions::default());
+    assert!(
+        dup_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.duplicate-helper" && i.message.contains("formatOrderCode")),
+        "tiny duplicate helper (even alpha-renamed) must be caught across files"
+    );
+
+    // 3. max_imports, max_nested_callbacks, dir_fanout
+    let busy_ts = make_file(
+        "src/god.ts",
+        "ts",
+        "import a from './a';\nimport b from './b';\nimport c from './c';\nexport const run = (xs: number[]) => xs.map(x => xs.filter(y => xs.some(z => x + y === z)));\n",
+    );
+    let ccfg = ComplexityConfig {
+        enabled: true,
+        max_imports: Some(2),
+        max_nested_callbacks: Some(2),
+        dir_fanout: Some(2),
+        ..ComplexityConfig::enabled_default()
+    };
+    let c_issues = check_file_complexity_issues(&busy_ts, &ccfg);
+    assert!(c_issues.iter().any(|i| i.rule_id == "ast.file-max-imports"));
+    assert!(c_issues.iter().any(|i| i.rule_id == "ast.max-nested-callbacks"));
+
+    let fanout_issues = check_dir_fanout(&cycle_files, &ccfg, &AuditOptions::default());
+    assert_eq!(fanout_issues.len(), 1);
+    assert_eq!(fanout_issues[0].rule_id, "ast.dir-fanout");
+}
+
+#[test]
+fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
+    use codeguard_domain::models::ExternalRefs;
+    use codeguard_engines::ast::{check_dir_fanout, check_file_complexity_issues, check_file_hygiene};
+    use codeguard_engines::duplicate::detect_duplicates;
+    use codeguard_engines::import_graph::ModuleGraph;
+    use std::collections::HashSet;
+
+    // C1: Mixed `import type` + value `import` from same module MUST preserve runtime edge,
+    // while inline `import { type X }` MUST NOT create a runtime edge.
+    let c1_files = vec![
+        make_file(
+            "src/a.ts",
+            "ts",
+            "import type { BType } from './z';\nimport { runZ } from './z';\nexport const runA = () => runZ();\n",
+        ),
+        make_file("src/z.ts", "ts", "import { runA } from './a';\nexport type BType = string;\nexport const runZ = () => runA();\n"),
+        make_file("src/ia.ts", "ts", "import { type IB } from './ib';\nexport type IA = { b?: IB };\n"),
+        make_file("src/ib.ts", "ts", "import { type IA } from './ia';\nexport type IB = { a?: IA };\n"),
+    ];
+    let graph = ModuleGraph::build(&c1_files, &ExternalRefs::default());
+    let all_cycles = graph.detect_import_cycles(&c1_files, &AuditOptions::default());
+    assert_eq!(all_cycles.len(), 1, "mixed import type + runtime import must still detect runtime cycle (C1)");
+
+    // C2: Scoping with `only_files = {"src/z.ts"}` must catch cycle, duplicate-helper, and dir-fanout!
+    let only_z: HashSet<String> = HashSet::from(["src/z.ts".to_string()]);
+    let opts_z = AuditOptions {
+        only_files: Some(&only_z),
+        ..Default::default()
+    };
+    let scoped_cycles = graph.detect_import_cycles(&c1_files, &opts_z);
+    assert_eq!(scoped_cycles.len(), 1, "editing src/z.ts must surface cycle even though src/a.ts sorts first (C2)");
+    assert_eq!(scoped_cycles[0].file, "src/z.ts");
+
+    let fanout_cfg = ComplexityConfig {
+        enabled: true,
+        dir_fanout: Some(2),
+        ..ComplexityConfig::enabled_default()
+    };
+    let scoped_fanout = check_dir_fanout(&c1_files, &fanout_cfg, &opts_z);
+    assert_eq!(scoped_fanout.len(), 1, "editing src/z.ts must trigger ast.dir-fanout for dir `src` (C2)");
+
+    // R2 + C2: Different bodies with same long name must NOT flag; equivalent body MUST flag under only_files
+    let r2_files = vec![
+        make_file("src/a.ts", "ts", "export const formatDate = (d: Date) => d.toISOString().slice(0, 10);\nexport const normalizeCode = (s: string) => s.trim().toUpperCase().replace(/\\s+/g, '_');\n"),
+        make_file("src/z.ts", "ts", "export const formatDate = (d: Date) => `${d.getDate()}/${d.getMonth() + 1}`;\nexport const normalizeCode = (v: string) => v.trim().toUpperCase().replace(/\\s+/g, '_');\n"),
+    ];
+    let (_, r2_issues) = detect_duplicates(&r2_files, &DuplicateConfig::default(), &opts_z);
+    assert!(
+        !r2_issues.iter().any(|i| i.message.contains("formatDate")),
+        "different bodies sharing name `formatDate` must NOT flag (R2)"
+    );
+    assert!(
+        r2_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.duplicate-helper" && i.file == "src/z.ts" && i.message.contains("normalizeCode")),
+        "equivalent tiny helper in touched file src/z.ts must be caught under only_files (C2 + R2)"
+    );
+
+    // C3: AST import counts for C# (`using var` != import), Rust multiline `use`, Go grouped `import (...)`
+    let imp_cfg = ComplexityConfig {
+        enabled: true,
+        max_imports: Some(2),
+        ..ComplexityConfig::enabled_default()
+    };
+    let cs_using_var = make_file(
+        "src/Repo.cs",
+        "cs",
+        "using System;\npublic class Repo {\n  public void Run() {\n    using var a = Open();\n    using var b = Open();\n    using var c = Open();\n  }\n}\n",
+    );
+    assert!(
+        check_file_complexity_issues(&cs_using_var, &imp_cfg).is_empty(),
+        "C# `using var` inside method body must NOT count as import (C3)"
+    );
+    let rs_multiline = make_file(
+        "src/mod.rs",
+        "rs",
+        "use std::{\n  fs,\n  io,\n};\nuse std::collections::{\n  HashMap,\n  HashSet,\n};\nuse std::path::Path;\n",
+    );
+    assert!(
+        check_file_complexity_issues(&rs_multiline, &imp_cfg)
+            .iter()
+            .any(|i| i.rule_id == "ast.file-max-imports"),
+        "Rust multiline `use` declarations must be counted accurately (C3)"
+    );
+    let go_grouped = make_file(
+        "src/main.go",
+        "go",
+        "package main\nimport (\n  \"fmt\"\n  \"os\"\n  \"strings\"\n)\nfunc main() { fmt.Println(os.Args, strings.TrimSpace(\"a\")) }\n",
+    );
+    assert!(
+        check_file_complexity_issues(&go_grouped, &imp_cfg)
+            .iter()
+            .any(|i| i.rule_id == "ast.file-max-imports"),
+        "Go grouped `import (...)` must count each import_spec (C3)"
+    );
+
+    // R3: Stable fingerprint for ast.max-nested-callbacks when shifting line numbers
+    let cb_cfg = ComplexityConfig {
+        enabled: true,
+        max_nested_callbacks: Some(2),
+        ..ComplexityConfig::enabled_default()
+    };
+    let cb_v1 = make_file(
+        "src/cb.ts",
+        "ts",
+        "export function run(xs: number[]) {\n  return xs.map(x => xs.filter(y => xs.some(z => x + y === z)));\n}\n",
+    );
+    let cb_v2 = make_file(
+        "src/cb.ts",
+        "ts",
+        "\n\n\n\nexport function run(xs: number[]) {\n  return xs.map(x => xs.filter(y => xs.some(z => x + y === z)));\n}\n",
+    );
+    let fp1 = check_file_complexity_issues(&cb_v1, &cb_cfg)[0].fingerprint.clone();
+    let fp2 = check_file_complexity_issues(&cb_v2, &cb_cfg)[0].fingerprint.clone();
+    assert_eq!(fp1, fp2, "nested callback fingerprint must stay stable across line shifts (R3)");
+
+    // R1: `as any as T`, narrower secret suffixes, pytest.raises, #[should_panic], it.skip
+    let r1_ts = make_file(
+        "src/r1.ts",
+        "ts",
+        "export function f(x: string, doc: any, prev: any, webhookSignature: string, got: string) {\n  const a = x as any as number;\n  const ok = doc.signature === prev.signature;\n  const bad = webhookSignature === got;\n  return { a, ok, bad };\n}\n",
+    );
+    let r1_issues = check_file_hygiene(&r1_ts, &RulesConfig::default());
+    assert!(r1_issues.iter().any(|i| i.rule_id == "builtin.no-double-assertion"));
+    assert_eq!(
+        r1_issues.iter().filter(|i| i.rule_id == "builtin.no-secret-equality").count(),
+        1,
+        "only webhookSignature === got should flag, not doc.signature === prev.signature (R1)"
+    );
+
+    let py_test = make_file(
+        "tests/test_auth.py",
+        "py",
+        "def test_raises():\n    with pytest.raises(ValueError):\n        bad_fn()\n",
+    );
+    assert!(
+        check_file_hygiene(&py_test, &RulesConfig::default()).is_empty(),
+        "pytest.raises must be recognized as assertion (R1)"
+    );
+
+    let rs_test = make_file(
+        "tests/panic_test.rs",
+        "rs",
+        "#[test]\n#[should_panic]\nfn panics_on_bad_input() {\n    bad_fn();\n}\n",
+    );
+    assert!(
+        check_file_hygiene(&rs_test, &RulesConfig::default()).is_empty(),
+        "Rust #[should_panic] test must not flag test-no-assertion (R1)"
     );
 }

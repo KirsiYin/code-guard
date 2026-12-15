@@ -313,3 +313,82 @@ fn multi_workspace_tool_policies_stay_isolated_in_deadcode_and_duplicate() {
         "BE .editorconfig disabling IDE0005 must NOT silence ast.unused-import in FE ([M2])"
     );
 }
+
+#[test]
+fn v013_stale_baseline_shrink_check_and_multi_category_filter() {
+    let tmp = TempRepo::new("stale_baseline");
+    let r = tmp.path();
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::write(r.join("package.json"), r#"{"name":"demo","dependencies":{"vue":"^3.4.0"}}"#).unwrap();
+    // Create an issue (swallowed error) + orphan file
+    fs::write(
+        r.join("src/main.ts"),
+        "export function run() { try { return 1; } catch (e) {} }\n",
+    )
+    .unwrap();
+    fs::write(r.join("src/orphan.ts"), "export const deadVal = 42;\n").unwrap();
+
+    let cfg = GovernanceService::load_config(r).unwrap();
+    GovernanceService::snapshot_baseline(r).unwrap();
+
+    // Fix the swallowed error -> baseline now has 1 stale entry!
+    fs::write(
+        r.join("src/main.ts"),
+        "export function run() { try { return 1; } catch (e) { console.error(e); } }\n",
+    )
+    .unwrap();
+
+    let rep_normal = AuditService::audit_repo(r, &cfg, &AuditOptions::default()).unwrap();
+    assert!(
+        rep_normal.stale_baseline_count >= 1,
+        "resolved baseline entry must be detected as stale"
+    );
+    assert!(rep_normal.passed, "normal mode warns without failing on stale baseline");
+
+    let rep_strict = AuditService::audit_repo(
+        r,
+        &cfg,
+        &AuditOptions {
+            strict_baseline: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !rep_strict.passed,
+        "--strict-baseline must fail when resolved entries can shrink"
+    );
+
+    // Comma-separated category filter: deadcode,duplicate
+    let rep_multi = AuditService::audit_repo(
+        r,
+        &cfg,
+        &AuditOptions {
+            category_filter: Some("deadcode,duplicate"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(rep_multi.issues.iter().any(|i| i.category == Category::Deadcode));
+    assert!(rep_multi
+        .issues
+        .iter()
+        .all(|i| matches!(i.category, Category::Deadcode | Category::Duplicate)));
+
+    // C4 regression: --category deadcode,duplicate --strict-baseline detects stale deadcode entry!
+    fs::remove_file(r.join("src/orphan.ts")).unwrap();
+    let rep_cat_strict = AuditService::audit_repo(
+        r,
+        &cfg,
+        &AuditOptions {
+            category_filter: Some("deadcode,duplicate"),
+            strict_baseline: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep_cat_strict.stale_baseline_count >= 1 && !rep_cat_strict.passed,
+        "--strict-baseline with --category must detect stale entries in those categories (C4)"
+    );
+}

@@ -1,5 +1,5 @@
 use crate::entrypoint_harvester::strip_jsonc;
-use crate::error::Result;
+use crate::error::{create_dir_with_context, write_file_with_context, Result};
 use codeguard_domain::config::{CodeguardConfig, WorkspaceConfig};
 use codeguard_domain::models::{InheritedToolPolicy, ToolConfigCache, ToolConfigCacheEntry};
 use regex::Regex;
@@ -60,6 +60,7 @@ pub fn load_workspace_tool_policy(
     let dirs = unique_search_dirs(&ws_dir, root);
     for dir in &dirs {
         let label_prefix = rel_label(root, dir);
+        parse_oxlint(dir, &label_prefix, &mut policy);
         parse_eslint_static(dir, &label_prefix, &mut policy);
         parse_biome(dir, &label_prefix, &mut policy);
         parse_jscpd(dir, &label_prefix, &mut policy);
@@ -100,10 +101,20 @@ pub fn apply_tool_policy(
         apply_complexity_limit(&mut eff.complexity.max_nesting, policy.max_nesting);
         apply_complexity_limit(&mut eff.complexity.max_fn_lines, policy.max_fn_lines);
         apply_complexity_limit(&mut eff.complexity.max_params, policy.max_params);
-        if let Some(file_limit) = policy.max_file_lines {
-            if eff.complexity.max_file_lines.is_none() {
-                eff.complexity.max_file_lines = file_limit;
-            }
+        if let Some(file_limit) = policy.max_file_lines
+            && eff.complexity.max_file_lines.is_none()
+        {
+            eff.complexity.max_file_lines = file_limit;
+        }
+        if let Some(imp_limit) = policy.max_imports
+            && eff.complexity.max_imports.is_none()
+        {
+            eff.complexity.max_imports = imp_limit;
+        }
+        if let Some(cb_limit) = policy.max_nested_callbacks
+            && eff.complexity.max_nested_callbacks.is_none()
+        {
+            eff.complexity.max_nested_callbacks = cb_limit;
         }
         if let Some(ml) = policy.dup_min_lines {
             eff.duplicate.min_lines = ml;
@@ -192,9 +203,9 @@ pub fn sync_tool_configs(root: &Path, cfg: &CodeguardConfig) -> Result<String> {
     if !cache.workspaces.is_empty() {
         let cache_path = root.join(TOOL_CACHE_REL);
         if let Some(parent) = cache_path.parent() {
-            fs::create_dir_all(parent)?;
+            create_dir_with_context(parent)?;
         }
-        fs::write(&cache_path, serde_json::to_string_pretty(&cache)?)?;
+        write_file_with_context(&cache_path, serde_json::to_string_pretty(&cache)?)?;
         lines.push(format!("Saved dynamic config cache to {TOOL_CACHE_REL}"));
     }
 
@@ -356,6 +367,8 @@ fn merge_policy(dst: &mut InheritedToolPolicy, src: &InheritedToolPolicy) {
     dst.max_fn_lines = dst.max_fn_lines.or(src.max_fn_lines);
     dst.max_params = dst.max_params.or(src.max_params);
     dst.max_file_lines = dst.max_file_lines.or(src.max_file_lines);
+    dst.max_imports = dst.max_imports.or(src.max_imports);
+    dst.max_nested_callbacks = dst.max_nested_callbacks.or(src.max_nested_callbacks);
     dst.dup_min_lines = dst.dup_min_lines.or(src.dup_min_lines);
     dst.dup_min_tokens = dst.dup_min_tokens.or(src.dup_min_tokens);
     if dst.dup_mode.is_none() {
@@ -377,6 +390,25 @@ fn merge_policy(dst: &mut InheritedToolPolicy, src: &InheritedToolPolicy) {
     }
     for v in &src.disabled_rule_ids {
         push_unique(&mut dst.disabled_rule_ids, v);
+    }
+}
+
+// ── Oxlint Static Parser (.oxlintrc.json / .oxlintrc.jsonc) ──────────────────
+
+fn parse_oxlint(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
+    for fname in [".oxlintrc.json", ".oxlintrc.jsonc", "oxlint.json"] {
+        let Ok(txt) = fs::read_to_string(dir.join(fname)) else { continue };
+        let clean = strip_jsonc(&txt);
+        let Ok(val) = serde_json::from_str::<Value>(&clean) else { continue };
+        push_unique(&mut pol.sources, &fmt_source(prefix, fname));
+        if let Some(rules) = val.get("rules").and_then(|r| r.as_object()) {
+            extract_eslint_rules_from_json(rules, pol);
+        }
+        if let Some(ignores) = val.get("ignorePatterns").and_then(|i| i.as_array()) {
+            for pat in ignores.iter().filter_map(|v| v.as_str()) {
+                push_unique(&mut pol.ignore_paths, pat);
+            }
+        }
     }
 }
 
@@ -477,44 +509,63 @@ fn parse_eslint_rule_entry(val: &Value) -> Option<Option<usize>> {
     }
 }
 
+fn lookup_rule<'a>(rules: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Value> {
+    rules
+        .get(key)
+        .or_else(|| rules.get(&format!("eslint/{key}")))
+}
+
 fn extract_eslint_rules_from_json(
     rules: &serde_json::Map<String, Value>,
     pol: &mut InheritedToolPolicy,
 ) {
-    if let Some(v) = rules.get("complexity").and_then(parse_eslint_rule_entry) {
+    if let Some(v) = lookup_rule(rules, "complexity").and_then(parse_eslint_rule_entry) {
         pol.max_cc = pol.max_cc.or(Some(v));
         if v.is_some() {
             pol.native_enforces_complexity = true;
         }
     }
-    if let Some(v) = rules.get("max-depth").and_then(parse_eslint_rule_entry) {
+    if let Some(v) = lookup_rule(rules, "max-depth").and_then(parse_eslint_rule_entry) {
         pol.max_nesting = pol.max_nesting.or(Some(v));
         if v.is_some() {
             pol.native_enforces_complexity = true;
         }
     }
-    if let Some(v) = rules
-        .get("max-lines-per-function")
-        .and_then(parse_eslint_rule_entry)
+    if let Some(v) = lookup_rule(rules, "max-lines-per-function").and_then(parse_eslint_rule_entry)
     {
         pol.max_fn_lines = pol.max_fn_lines.or(Some(v));
         if v.is_some() {
             pol.native_enforces_complexity = true;
         }
     }
-    if let Some(v) = rules.get("max-params").and_then(parse_eslint_rule_entry) {
+    if let Some(v) = lookup_rule(rules, "max-params").and_then(parse_eslint_rule_entry) {
         pol.max_params = pol.max_params.or(Some(v));
         if v.is_some() {
             pol.native_enforces_complexity = true;
         }
     }
-    if let Some(v) = rules.get("max-lines").and_then(parse_eslint_rule_entry) {
+    if let Some(v) = lookup_rule(rules, "max-lines").and_then(parse_eslint_rule_entry) {
         pol.max_file_lines = pol.max_file_lines.or(Some(v));
         if v.is_some() {
             pol.native_enforces_complexity = true;
         }
     }
-    if let Some(None) = rules.get("no-console").and_then(parse_eslint_rule_entry) {
+    if let Some(v) = lookup_rule(rules, "max-nested-callbacks").and_then(parse_eslint_rule_entry) {
+        pol.max_nested_callbacks = pol.max_nested_callbacks.or(Some(v));
+        if v.is_some() {
+            pol.native_enforces_complexity = true;
+        }
+    }
+    if let Some(v) = rules
+        .get("import/max-dependencies")
+        .and_then(parse_eslint_rule_entry)
+    {
+        pol.max_imports = pol.max_imports.or(Some(v));
+        if v.is_some() {
+            pol.native_enforces_complexity = true;
+        }
+    }
+    if let Some(None) = lookup_rule(rules, "no-console").and_then(parse_eslint_rule_entry) {
         push_unique(&mut pol.disabled_rule_ids, "js.console-debug-leftover");
     }
 }
@@ -539,6 +590,8 @@ fn parse_eslint_flat_js_text(txt: &str, pol: &mut InheritedToolPolicy) {
         ("max-lines-per-function", "max_fn_lines"),
         ("max-params", "max_params"),
         ("max-lines", "max_file_lines"),
+        ("max-nested-callbacks", "max_nested_callbacks"),
+        ("import/max-dependencies", "max_imports"),
         ("no-console", "no_console"),
     ];
     for (rule_name, slot) in pairs {
@@ -570,6 +623,18 @@ fn parse_eslint_flat_js_text(txt: &str, pol: &mut InheritedToolPolicy) {
                 }
                 "max_file_lines" => {
                     pol.max_file_lines = pol.max_file_lines.or(Some(parsed));
+                    if parsed.is_some() {
+                        pol.native_enforces_complexity = true;
+                    }
+                }
+                "max_nested_callbacks" => {
+                    pol.max_nested_callbacks = pol.max_nested_callbacks.or(Some(parsed));
+                    if parsed.is_some() {
+                        pol.native_enforces_complexity = true;
+                    }
+                }
+                "max_imports" => {
+                    pol.max_imports = pol.max_imports.or(Some(parsed));
                     if parsed.is_some() {
                         pol.native_enforces_complexity = true;
                     }

@@ -405,6 +405,7 @@ mod tests {
     #[test]
     fn architecture_blocks_forbidden_ast_imports_only_not_comments_or_strings() {
         let arch = ArchitectureConfig {
+            check_import_cycles: true,
             rules: vec![
                 ArchitectureRule {
                     id: "arch.atoms-pure".into(),

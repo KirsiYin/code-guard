@@ -1,4 +1,4 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file};
+use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
 use codeguard_domain::config::ConstantsConfig;
 use codeguard_domain::models::{Category, ConstantDef, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
@@ -1125,10 +1125,6 @@ fn parent_dir(rel_path: &str) -> String {
         Some(idx) => rel_path[..idx].to_string(),
         None => String::new(),
     }
-}
-
-fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
-    node.utf8_text(src).unwrap_or("")
 }
 
 fn first_line(s: &str) -> &str {

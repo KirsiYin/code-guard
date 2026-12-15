@@ -39,8 +39,8 @@ bash install.sh --install-rust
 # Cài bản mới nhất trên nhánh main:
 cargo install --git https://github.com/KirsiYin/code-guard.git --force
 
-# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.12.0):
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.12.0 --force
+# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.13.0):
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.13.0 --force
 ```
 
 **Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
@@ -181,27 +181,36 @@ Nếu dự án có những ngoại lệ hợp lệ (ví dụ: tắt cảnh báo 
 rules:
   enable_builtin_secrets: true
   enable_anti_bypass: true
-  enable_anti_test_gaming: true   # Chặn AI tự ý thêm .skip / .only / Skip= / #[ignore] vào test
+  enable_anti_test_gaming: true      # Chặn .skip/.only + AST bắt test không có assertion / assertion nằm trong if-try
+  enable_anti_escape_hatches: true   # AST bắt empty catch không comment, `as unknown as T`, so sánh secret bằng ==/===
+  enable_historical_comments: false  # Bật true nếu muốn bắt comment tường thuật lịch sử refactor của AI
   # Cho phép ngoại lệ cụ thể thay vì tắt toàn bộ anti-bypass
   bypass_exclude_paths:
     - "**/Persistence/*Seeder*.cs"
   bypass_allow_pattern: "(EF1002|EF1003)"
   custom_dir: .codeguard/rules
 
+architecture:
+  check_import_cycles: true          # Bắt vòng lặp import runtime (bỏ qua TS `import type`)
+
 complexity:
   enabled: true
-  max_cc: 18                      # Ngưỡng Cyclomatic Complexity (tự kế thừa từ ESLint/Ruff/Clippy nếu có)
+  max_cc: 18                         # Ngưỡng Cyclomatic Complexity (tự kế thừa từ Oxlint/ESLint/Ruff/Clippy nếu có)
   max_nesting: 5
   max_fn_lines: 100
   max_params: 7
-  max_file_lines: 400             # Tùy chọn: giới hạn số dòng/file (tự kế thừa từ ESLint `max-lines`)
+  max_file_lines: 400                # Tùy chọn: giới hạn số dòng/file (tự kế thừa từ Oxlint/ESLint `max-lines`)
+  max_imports: 25                    # Tùy chọn: giới hạn số import/file (bắt God File)
+  max_nested_callbacks: 3            # Tùy chọn: giới hạn độ sâu lồng callback
+  dir_fanout: 25                     # Tùy chọn: giới hạn số file source trong 1 thư mục
 
 duplicate:
   enabled: true
-  mode: mild                      # strict (giống nguyên văn) | mild (mặc định, bắt cả Type-2 đổi tên biến) | weak
+  mode: mild                         # strict (giống nguyên văn) | mild (mặc định, bắt cả Type-2 đổi tên biến) | weak
   min_lines: 8
   min_tokens: 35
-  skip_vue_template: true         # Chỉ quét logic <script> trong file .vue (tránh nhiễu HTML)
+  skip_vue_template: true            # Chỉ quét logic <script> trong file .vue (tránh nhiễu HTML)
+  check_duplicate_helpers: true      # Bắt cả helper nhỏ 1-5 dòng trùng tên + số tham số ở >= 2 file
   exclude_paths: ["**/generated/**"]
 
 deadcode:
@@ -226,7 +235,7 @@ inherit_tool_configs: sync   # "sync" (mặc định) | "delegate" | "off"
 ```
 
 - **`sync` (mặc định, khuyến nghị):** CodeGuard tự đọc ngưỡng (`max_cc`, `max_fn_lines`, `max_file_lines`, `max_nesting`, `max_params`, `min_lines`, `min_tokens`, `ignore_paths`, `entrypoints`, `ignore_deps`) và các rule đặt `"off"` từ linter sẵn có theo từng workspace để chặn nhanh `<20ms` ở `PreToolUse` / `PostToolUse` mà **không gây false positive**:
-  - **JS/TS:** `.eslintrc.json`/`.yml`, `eslint.config.{js,mjs,cjs,ts}`, `package.json#eslintConfig`, `.eslintignore`, `biome.json*`, `.jscpd.json`, `knip.json*`
+  - **JS/TS:** `.oxlintrc.json` / `.oxlintrc.jsonc`, `.eslintrc.json`/`.yml`, `eslint.config.{js,mjs,cjs,ts}`, `package.json#eslintConfig`, `.eslintignore`, `biome.json*`, `.jscpd.json`, `knip.json*`
   - **Python:** `pyproject.toml` (`[tool.ruff.lint.mccabe]`, `[tool.ruff.lint.pylint]`), `.flake8`, `setup.cfg`
   - **Rust:** `clippy.toml` / `.clippy.toml`
   - **Go:** `.golangci.yml` / `.golangci.yaml`
