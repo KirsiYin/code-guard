@@ -170,6 +170,48 @@ impl AuditService {
         enforce_safe_boundary: bool,
         include_unused_imports: bool,
     ) -> Result<SingleFileCheckResult> {
+        Self::check_single_file_impl(
+            root,
+            cfg,
+            session,
+            fp,
+            enforce_safe_boundary,
+            include_unused_imports,
+            true,
+        )
+    }
+
+    /// Single-file fast path for `PostToolUse` (`post-edit`) hooks: skips full-workspace
+    /// `ConstantIndex` scans so rapid consecutive edits never spike CPU on small machines.
+    /// Cross-file `ast.known-constant-literal` checks still run in MCP `codeguard_check_file`,
+    /// `stop`, `pre-commit`, and `audit`.
+    pub fn check_single_file_fast(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        fp: &str,
+        enforce_safe_boundary: bool,
+        include_unused_imports: bool,
+    ) -> Result<SingleFileCheckResult> {
+        Self::check_single_file_impl(
+            root,
+            cfg,
+            None,
+            fp,
+            enforce_safe_boundary,
+            include_unused_imports,
+            false,
+        )
+    }
+
+    fn check_single_file_impl(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        session: Option<&mut WorkspaceSession>,
+        fp: &str,
+        enforce_safe_boundary: bool,
+        include_unused_imports: bool,
+        allow_workspace_const_scan: bool,
+    ) -> Result<SingleFileCheckResult> {
         let Some(scanned) = load_target_single_file(root, cfg, fp, enforce_safe_boundary)? else {
             return Ok(SingleFileCheckResult {
                 file: normalize_rel_path(root, fp),
@@ -188,6 +230,7 @@ impl AuditService {
             &eff_cfg,
             session,
             &scanned.workspace,
+            allow_workspace_const_scan,
             &mut owned_cidx,
         );
 
@@ -412,6 +455,7 @@ fn resolve_single_file_const_index<'a>(
     cfg: &CodeguardConfig,
     session: Option<&'a mut WorkspaceSession>,
     workspace: &str,
+    allow_workspace_const_scan: bool,
     owned_cidx: &'a mut Option<ConstantIndex>,
 ) -> Option<&'a ConstantIndex> {
     if !cfg.constants.enabled {
@@ -421,7 +465,7 @@ fn resolve_single_file_const_index<'a>(
         sess.ensure_fresh(root, cfg);
         return sess.const_index.as_ref();
     }
-    if cfg.constants.check_known_literals {
+    if allow_workspace_const_scan && cfg.constants.check_known_literals {
         if let Some(ws) = cfg.workspaces.iter().find(|w| w.name == workspace) {
             let ws_files = collect_workspace_files(root, ws);
             *owned_cidx = Some(ConstantIndex::build(&ws_files, &cfg.constants));

@@ -123,7 +123,7 @@ fn handle_post_edit(
         return Ok(0);
     };
 
-    let Ok(res) = AuditService::check_single_file(root, cfg, None, fp, false, true) else {
+    let Ok(res) = AuditService::check_single_file_fast(root, cfg, fp, false, true) else {
         if client == HookClient::Antigravity {
             println!("{{}}");
         }

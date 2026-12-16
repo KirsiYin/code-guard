@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use codeguard_app::audit_service::AuditService;
 use codeguard_app::governance_service::GovernanceService;
 use codeguard_app::navigation_service::NavigationService;
+use codeguard_app::session_cache::configure_thread_pool;
 use codeguard_domain::models::AuditOptions;
 use codeguard_domain::util::normalize_rel_path;
 use std::collections::HashSet;
@@ -185,8 +186,33 @@ fn resolve_root(opt: Option<PathBuf>) -> Result<PathBuf> {
     Ok(std::fs::canonicalize(&p).unwrap_or(p))
 }
 
+fn init_runtime_threads(cmd: &Commands) {
+    // Only initialize the global Rayon pool for commands that actually run parallel scans.
+    // Single-file / lightweight commands (`Init`, `SyncConfig`, `Outline`, `Read`, `pre-edit`, `post-edit`)
+    // stay 100% single-threaded with 0 background OS worker threads; `Serve` configures its pool in `mcp::serve_stdio`.
+    let uses_parallel_scan = match cmd {
+        Commands::Audit { .. }
+        | Commands::Baseline
+        | Commands::Check { .. }
+        | Commands::Reuse { .. }
+        | Commands::Refs { .. }
+        | Commands::Complexity { .. }
+        | Commands::Constants { .. } => true,
+        Commands::Hook { event, .. } => !matches!(event.as_str(), "pre-edit" | "post-edit"),
+        Commands::Init { .. }
+        | Commands::Serve
+        | Commands::SyncConfig
+        | Commands::Outline { .. }
+        | Commands::Read { .. } => false,
+    };
+    if uses_parallel_scan {
+        configure_thread_pool(None);
+    }
+}
+
 pub fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
+    init_runtime_threads(&cli.command);
     let root = resolve_root(cli.root)?;
 
     match cli.command {

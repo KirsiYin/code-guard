@@ -114,7 +114,8 @@ const props = defineProps<{ lbl: string }>();
     assert!(vue_ast.template_idents.contains("OrderBadge"));
     let vue_refs = find_ast_references_in_file(&vue, "OrderBadge");
     assert!(!vue_refs.is_empty());
-    let unused_imp_issues = detect_unused_imports_for_file(&vue);
+    let vue_parsed = ParsedFile::parse(&vue);
+    let unused_imp_issues = detect_unused_imports_for_file_with_parsed(&vue, &vue_parsed);
     assert_eq!(unused_imp_issues.len(), 1);
     assert!(unused_imp_issues[0].message.contains("UnusedUtil"));
 
@@ -448,10 +449,15 @@ function unusedPrivateFn() { return 1; }
     let _pipe_issues = analyze_files_parallel(&[f1], &cfg, &compiled, None);
 
     // Template AST imports across Python, Go, PHP, Rust
-    assert!(!extract_ast_imports(&make_file("a.py", "py", "from pkg import foo\nimport os\n")).is_empty());
-    assert!(!extract_ast_imports(&make_file("a.go", "go", "package main\nimport \"fmt\"\n")).is_empty());
-    assert!(!extract_ast_imports(&make_file("a.php", "php", "<?php\nuse App\\Models\\User;\n")).is_empty());
-    assert!(!extract_ast_imports(&make_file("a.rs", "rs", "use std::path::Path;\n")).is_empty());
+    for (name, lang, src) in [
+        ("a.py", "py", "from pkg import foo\nimport os\n"),
+        ("a.go", "go", "package main\nimport \"fmt\"\n"),
+        ("a.php", "php", "<?php\nuse App\\Models\\User;\n"),
+        ("a.rs", "rs", "use std::path::Path;\n"),
+    ] {
+        let f = make_file(name, lang, src);
+        assert!(!extract_ast_imports_with_parsed(&ParsedFile::parse(&f)).is_empty());
+    }
 }
 
 #[test]

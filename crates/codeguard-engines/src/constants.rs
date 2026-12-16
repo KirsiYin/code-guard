@@ -1,4 +1,4 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
+use crate::parser::{node_text, ParsedFile};
 use codeguard_domain::config::ConstantsConfig;
 use codeguard_domain::models::{Category, ConstantDef, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 type DirSummaryEntry = (String, String, usize);
 type DirSummaryMap = HashMap<(String, String), Vec<DirSummaryEntry>>;
@@ -139,13 +139,26 @@ pub fn check_file_constants(
     if !cfg.enabled || (!cfg.check_known_literals && !cfg.check_magic_literals) {
         return Vec::new();
     }
+    let parsed = ParsedFile::parse(file);
+    check_file_constants_with_parsed(file, &parsed, index, cfg)
+}
+
+pub fn check_file_constants_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    index: &ConstantIndex,
+    cfg: &ConstantsConfig,
+) -> Vec<Issue> {
+    if !cfg.enabled || (!cfg.check_known_literals && !cfg.check_magic_literals) {
+        return Vec::new();
+    }
     let extra_excl = build_globset(&cfg.exclude_paths);
     if should_skip_checked_file(&file.rel_path, extra_excl.as_ref()) {
         return Vec::new();
     }
 
     let ignored: HashSet<String> = cfg.ignore_values.iter().map(|s| s.to_uppercase()).collect();
-    let hits = collect_file_literal_hits(file, cfg.check_sql_literals, &ignored);
+    let hits = collect_file_literal_hits(parsed, cfg.check_sql_literals, &ignored);
     if hits.is_empty() {
         return Vec::new();
     }
@@ -158,30 +171,17 @@ pub fn check_file_constants(
 }
 
 fn collect_file_literal_hits(
-    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
     check_sql: bool,
     ignored: &HashSet<String>,
 ) -> Vec<LiteralHit> {
     let mut hits = Vec::new();
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-            collect_literal_hits_in_source(
-                &script_src,
-                start_line,
-                lang.clone(),
-                "ts",
-                check_sql,
-                ignored,
-                &mut hits,
-            );
-        }
-    } else if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        collect_literal_hits_in_source(
-            &file.content,
-            0,
-            language,
-            file.lang,
+    for block in &parsed.blocks {
+        walk_ast_for_literals(
+            block.tree.root_node(),
+            block.src.as_bytes(),
+            block.line_offset,
+            block.lang,
             check_sql,
             ignored,
             &mut hits,
@@ -323,7 +323,7 @@ fn append_magic_literal_issues(
                 ),
                 snippet: Some(snip),
                 reuse_hint: Some(format!(
-                    "Define a constant/enum for \"{val}\" in a shared *Codes / *Constants / *Enums module."
+                    "Check existing constants via `codeguard_find_reuse` first; otherwise define a constant/enum for \"{val}\" in a shared *Codes / *Constants / *Enums module."
                 )),
                 fingerprint: fp,
                 in_baseline: false,
@@ -345,33 +345,6 @@ struct LiteralHit {
     value: String,
     line: usize,
     context: HitContext,
-}
-
-fn collect_literal_hits_in_source(
-    source: &str,
-    line_offset: usize,
-    language: Language,
-    lang: &str,
-    check_sql: bool,
-    ignored: &HashSet<String>,
-    out: &mut Vec<LiteralHit>,
-) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    walk_ast_for_literals(
-        tree.root_node(),
-        source.as_bytes(),
-        line_offset,
-        lang,
-        check_sql,
-        ignored,
-        out,
-    );
 }
 
 fn walk_ast_for_literals(

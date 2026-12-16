@@ -1,4 +1,5 @@
-use crate::ast::extract_outline;
+use crate::ast::extract_outline_with_parsed;
+use crate::parser::ParsedFile;
 use codeguard_domain::config::{FileNamingRule, NamingConfig, SymbolNamingRule};
 use codeguard_domain::models::{Category, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint};
@@ -108,6 +109,20 @@ pub fn check_file_name(rel_path: &str, workspace: &str, cfg: &NamingConfig) -> V
 
 /// Check AST symbol naming conventions inside a single source file.
 pub fn check_file_symbol_naming(file: &ScannedFile, cfg: &NamingConfig) -> Vec<Issue> {
+    if cfg.symbol_rules.is_empty()
+        || matching_symbol_naming_rules(&file.rel_path, file.lang, cfg).is_empty()
+    {
+        return Vec::new();
+    }
+    let parsed = ParsedFile::parse(file);
+    check_file_symbol_naming_with_parsed(file, &parsed, cfg)
+}
+
+pub fn check_file_symbol_naming_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &NamingConfig,
+) -> Vec<Issue> {
     if cfg.symbol_rules.is_empty() {
         return Vec::new();
     }
@@ -125,7 +140,7 @@ pub fn check_file_symbol_naming(file: &ScannedFile, cfg: &NamingConfig) -> Vec<I
         return Vec::new();
     }
 
-    let outline = extract_outline(file);
+    let outline = extract_outline_with_parsed(parsed);
     let mut issues = Vec::new();
 
     for entry in outline {
@@ -187,6 +202,19 @@ pub fn check_file_naming(file: &ScannedFile, cfg: &NamingConfig) -> Vec<Issue> {
     }
     let mut issues = check_file_name(&file.rel_path, &file.workspace, cfg);
     issues.extend(check_file_symbol_naming(file, cfg));
+    issues
+}
+
+pub fn check_file_naming_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &NamingConfig,
+) -> Vec<Issue> {
+    if cfg.is_empty() {
+        return Vec::new();
+    }
+    let mut issues = check_file_name(&file.rel_path, &file.workspace, cfg);
+    issues.extend(check_file_symbol_naming_with_parsed(file, parsed, cfg));
     issues
 }
 

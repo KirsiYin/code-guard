@@ -1,5 +1,58 @@
+use codeguard_domain::models::ScannedFile;
 use codeguard_domain::util::truncate_str;
-use tree_sitter::{Language, Node};
+use std::borrow::Cow;
+use tree_sitter::{Language, Node, Parser, Tree};
+
+/// One parsed source block (the whole file for standard languages, or one `<script>` block in Vue SFC).
+pub struct ParsedBlock<'a> {
+    pub src: Cow<'a, str>,
+    pub lang: &'static str,
+    pub line_offset: usize,
+    pub tree: Tree,
+}
+
+/// Single-pass Tree-sitter AST cache reused across all per-file analyzers in `analyze_single_file`.
+pub struct ParsedFile<'a> {
+    pub blocks: Vec<ParsedBlock<'a>>,
+}
+
+impl<'a> ParsedFile<'a> {
+    pub fn parse(file: &'a ScannedFile) -> Self {
+        let mut blocks = Vec::new();
+        if file.lang == "vue" {
+            let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+            let mut parser = Parser::new();
+            if parser.set_language(&lang).is_ok() {
+                for (line_offset, script_src) in extract_vue_script_blocks(&file.content) {
+                    if let Some(tree) = parser.parse(&script_src, None) {
+                        blocks.push(ParsedBlock {
+                            src: Cow::Owned(script_src),
+                            lang: "ts",
+                            line_offset,
+                            tree,
+                        });
+                    }
+                }
+            }
+            return Self { blocks };
+        }
+
+        if let Some(language) = language_for_file(&file.rel_path, file.lang) {
+            let mut parser = Parser::new();
+            if parser.set_language(&language).is_ok()
+                && let Some(tree) = parser.parse(&file.content, None)
+            {
+                blocks.push(ParsedBlock {
+                    src: Cow::Borrowed(&file.content),
+                    lang: file.lang,
+                    line_offset: 0,
+                    tree,
+                });
+            }
+        }
+        Self { blocks }
+    }
+}
 
 /// Resolve Tree-sitter language grammar from file path and normalized language code.
 pub fn language_for_file(rel_path: &str, lang: &str) -> Option<Language> {

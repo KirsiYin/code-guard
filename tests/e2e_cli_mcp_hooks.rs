@@ -231,7 +231,28 @@ fn e2e_hooks_antigravity_and_generic_clients() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["decision"], "deny");
 
-    // 2. Antigravity PostToolUse reports constant violation on orderService.ts
+    // 2. Antigravity PostToolUse runs fast single-file checks (no full-workspace ConstantIndex scan):
+    //    catches single-file `ast.magic-domain-literal`, while cross-file `ast.known-constant-literal`
+    //    is deferred to `stop` / `pre-commit` / MCP `codeguard_check_file`.
+    fs::write(
+        r.join("src/services/orderService.ts"),
+        r#"import { OrderStatus } from '../constants/status';
+export function checkOrder(status: string, a: number, b: number, c: number) {
+  if (status === 'APPROVED') {
+    if (a > 0 && b > 0) {
+      return OrderStatus.APPROVED;
+    }
+  }
+  switch (status) {
+    case 'MANUAL_HOLD':
+      return OrderStatus.DRAFT;
+    default:
+      return OrderStatus.DRAFT;
+  }
+}
+"#,
+    )
+    .unwrap();
     let agy_post = format!(
         r#"{{"hookEventName":"PostToolUse","cwd":"{}","toolCall":{{"args":{{"Path":"src/services/orderService.ts"}}}}}}"#,
         r.display()
@@ -239,12 +260,14 @@ fn e2e_hooks_antigravity_and_generic_clients() {
     let out2 = run_with_stdin(r, &["hook", "post-edit"], &agy_post);
     assert!(out2.status.success());
     let v2: Value = serde_json::from_slice(&out2.stdout).unwrap();
-    assert!(v2["overwriteResult"]
-        .as_str()
-        .unwrap()
-        .contains("ast.known-constant-literal"));
+    let post_msg = v2["overwriteResult"].as_str().unwrap();
+    assert!(post_msg.contains("ast.magic-domain-literal"));
+    assert!(
+        !post_msg.contains("ast.known-constant-literal"),
+        "post-edit fast path must skip full-workspace ConstantIndex scan"
+    );
 
-    // 3. Antigravity Stop hook requests continuation when blocking issues exist,
+    // 3. Antigravity Stop hook requests continuation when blocking issues exist (including cross-file constants),
     //    and yields `{}` when continuationActive=true
     Command::new("git").args(["add", "src"]).current_dir(r).output().unwrap();
     let agy_stop = format!(
@@ -254,6 +277,13 @@ fn e2e_hooks_antigravity_and_generic_clients() {
     let out3 = run_with_stdin(r, &["hook", "stop"], &agy_stop);
     let v3: Value = serde_json::from_slice(&out3.stdout).unwrap();
     assert_eq!(v3["decision"], "continue");
+    assert!(
+        v3["reason"]
+            .as_str()
+            .unwrap()
+            .contains("ast.known-constant-literal"),
+        "stop hook must still enforce cross-file ast.known-constant-literal"
+    );
 
     let agy_stop_cont = format!(
         r#"{{"hookEventName":"Stop","cwd":"{}","terminationReason":"NO_TOOL_CALL","continuationActive":true}}"#,

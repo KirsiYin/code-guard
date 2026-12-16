@@ -1,9 +1,9 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file};
+use crate::parser::ParsedFile;
 use codeguard_domain::config::{ArchitectureConfig, ArchitectureRule, TemplateRule};
 use codeguard_domain::models::{Category, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use regex::Regex;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 /// Return all template blueprints matching a relative file path (respecting `exclude_paths`).
 pub fn matching_templates<'a>(rel_path: &str, templates: &'a [TemplateRule]) -> Vec<&'a TemplateRule> {
@@ -189,6 +189,18 @@ fn check_template_forbidden(
 
 /// Check a single file against all matching Tree-sitter AST Architecture Boundary rules.
 pub fn check_file_architecture(file: &ScannedFile, arch: &ArchitectureConfig) -> Vec<Issue> {
+    if arch.rules.is_empty() || matching_arch_rules(&file.rel_path, arch).is_empty() {
+        return Vec::new();
+    }
+    let parsed = ParsedFile::parse(file);
+    check_file_architecture_with_parsed(file, &parsed, arch)
+}
+
+pub fn check_file_architecture_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    arch: &ArchitectureConfig,
+) -> Vec<Issue> {
     if arch.rules.is_empty() {
         return Vec::new();
     }
@@ -198,7 +210,7 @@ pub fn check_file_architecture(file: &ScannedFile, arch: &ArchitectureConfig) ->
         return Vec::new();
     }
 
-    let imports = extract_ast_imports(file);
+    let imports = extract_ast_imports_with_parsed(parsed);
     if imports.is_empty() {
         return Vec::new();
     }
@@ -244,40 +256,18 @@ pub fn check_file_architecture(file: &ScannedFile, arch: &ArchitectureConfig) ->
 }
 
 /// Extract real import/using/use statements via Tree-sitter AST (comments and non-import strings excluded).
-pub fn extract_ast_imports(file: &ScannedFile) -> Vec<(usize, String)> {
+pub fn extract_ast_imports_with_parsed(parsed: &ParsedFile<'_>) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-            collect_imports_in_source(&script_src, start_line, lang.clone(), "ts", &mut out);
-        }
-        return out;
+    for block in &parsed.blocks {
+        walk_imports(
+            block.tree.root_node(),
+            block.src.as_bytes(),
+            block.line_offset,
+            block.lang,
+            &mut out,
+        );
     }
-
-    if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        collect_imports_in_source(&file.content, 0, language, file.lang, &mut out);
-    }
-
     out
-}
-
-fn collect_imports_in_source(
-    source: &str,
-    line_offset: usize,
-    language: Language,
-    lang: &str,
-    out: &mut Vec<(usize, String)>,
-) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    let src = source.as_bytes();
-    walk_imports(tree.root_node(), src, line_offset, lang, out);
 }
 
 fn walk_imports(

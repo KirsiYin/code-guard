@@ -1,9 +1,9 @@
-use crate::parser::{extract_vue_script_blocks, first_line_sig, language_for_file, node_text};
+use crate::parser::{first_line_sig, node_text, ParsedBlock, ParsedFile};
 use codeguard_domain::models::{ScannedFile, SymbolInfo};
 use codeguard_domain::util::{kebab_to_pascal, truncate_str};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 #[derive(Debug, Clone)]
 pub struct LocalDecl {
@@ -35,6 +35,14 @@ pub struct FileAstAnalysis {
 }
 
 pub fn analyze_file_ast(file: &ScannedFile) -> FileAstAnalysis {
+    let parsed = ParsedFile::parse(file);
+    analyze_file_ast_with_parsed(file, &parsed)
+}
+
+pub fn analyze_file_ast_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+) -> FileAstAnalysis {
     let is_csharp_partial = file.lang == "cs"
         && (file.content.contains("partial class ")
             || file.content.contains("partial record ")
@@ -52,21 +60,25 @@ pub fn analyze_file_ast(file: &ScannedFile) -> FileAstAnalysis {
     };
 
     if file.lang == "vue" {
-        analyze_vue_sfc(file, &mut result);
-        return result;
+        register_vue_component_symbol(file, &mut result);
+        collect_vue_template_idents(&file.content, &mut result.template_idents);
     }
 
-    let Some(language) = language_for_file(&file.rel_path, file.lang) else {
-        return result;
-    };
+    for block in &parsed.blocks {
+        let ctx = AstExtractCtx {
+            line_offset: block.line_offset,
+            lang: block.lang,
+            workspace: &file.workspace,
+            rel_path: &file.rel_path,
+        };
+        extract_from_parsed_block(block, &ctx, &mut result);
+    }
 
-    let ctx = AstExtractCtx {
-        line_offset: 0,
-        lang: file.lang,
-        workspace: &file.workspace,
-        rel_path: &file.rel_path,
-    };
-    parse_and_extract(&file.content, language, &ctx, &mut result);
+    if file.lang == "vue" {
+        for tok in &result.template_idents {
+            *result.ident_counts.entry(tok.clone()).or_default() += 1;
+        }
+    }
 
     result
 }
@@ -156,41 +168,13 @@ fn collect_vue_template_idents(content: &str, out: &mut HashSet<String>) {
     }
 }
 
-fn analyze_vue_sfc(file: &ScannedFile, out: &mut FileAstAnalysis) {
-    register_vue_component_symbol(file, out);
-    collect_vue_template_idents(&file.content, &mut out.template_idents);
-
-    let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-    for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-        let ctx = AstExtractCtx {
-            line_offset: start_line,
-            lang: "ts",
-            workspace: &file.workspace,
-            rel_path: &file.rel_path,
-        };
-        parse_and_extract(&script_src, lang.clone(), &ctx, out);
-    }
-
-    for tok in &out.template_idents {
-        *out.ident_counts.entry(tok.clone()).or_default() += 1;
-    }
-}
-
-fn parse_and_extract(
-    source: &str,
-    language: Language,
+fn extract_from_parsed_block(
+    block: &ParsedBlock<'_>,
     ctx: &AstExtractCtx<'_>,
     out: &mut FileAstAnalysis,
 ) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    let root = tree.root_node();
-    let src = source.as_bytes();
+    let root = block.tree.root_node();
+    let src = block.src.as_bytes();
 
     collect_ast_identifiers(root, src, &mut out.ident_counts);
 

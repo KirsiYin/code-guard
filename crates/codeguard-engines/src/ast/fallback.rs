@@ -1,16 +1,23 @@
-use crate::parser::{extract_vue_script_blocks, first_line_sig, language_for_file, node_text};
+use crate::parser::{first_line_sig, node_text, ParsedFile};
 use codeguard_domain::models::{Category, Issue, ScannedFile, Severity};
 use codeguard_domain::util::fingerprint;
 use std::collections::HashSet;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 pub fn detect_hardcoded_fallbacks(file: &ScannedFile) -> Vec<Issue> {
+    let parsed = ParsedFile::parse(file);
+    detect_hardcoded_fallbacks_with_parsed(file, &parsed)
+}
+
+pub fn detect_hardcoded_fallbacks_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+) -> Vec<Issue> {
+    if codeguard_domain::config::is_test_path(&file.rel_path) {
+        return Vec::new();
+    }
     let p_low = file.rel_path.to_lowercase();
-    if p_low.contains(".spec.")
-        || p_low.contains(".test.")
-        || p_low.contains("/__tests__/")
-        || p_low.contains("/tests/")
-        || p_low.contains(".stories.")
+    if p_low.contains(".stories.")
         || p_low.contains("seeder")
         || p_low.contains("/seed/")
         || p_low.contains("/fixtures/")
@@ -20,16 +27,16 @@ pub fn detect_hardcoded_fallbacks(file: &ScannedFile) -> Vec<Issue> {
     }
 
     let mut issues = Vec::new();
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-            scan_fallbacks_in_source(&script_src, start_line, lang.clone(), "ts", file, &mut issues);
-        }
-        return issues;
-    }
-
-    if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        scan_fallbacks_in_source(&file.content, 0, language, file.lang, file, &mut issues);
+    for block in &parsed.blocks {
+        let mut ctx = FallbackCtx {
+            src: block.src.as_bytes(),
+            line_offset: block.line_offset,
+            lang: block.lang,
+            file,
+            seen_lines: HashSet::new(),
+            out: &mut issues,
+        };
+        walk_fallbacks(block.tree.root_node(), false, &mut ctx);
     }
     issues
 }
@@ -69,32 +76,6 @@ fn push_fallback_issue(
             in_baseline: false,
         });
     }
-}
-
-fn scan_fallbacks_in_source(
-    source: &str,
-    line_offset: usize,
-    language: Language,
-    lang: &str,
-    file: &ScannedFile,
-    out: &mut Vec<Issue>,
-) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    let mut ctx = FallbackCtx {
-        src: source.as_bytes(),
-        line_offset,
-        lang,
-        file,
-        seen_lines: HashSet::new(),
-        out,
-    };
-    walk_fallbacks(tree.root_node(), false, &mut ctx);
 }
 
 fn check_binary_fallback(node: Node, line: usize, ctx: &mut FallbackCtx) {

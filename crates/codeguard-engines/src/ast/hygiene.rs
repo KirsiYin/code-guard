@@ -1,11 +1,11 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file};
+use crate::parser::{ParsedBlock, ParsedFile};
 use codeguard_domain::config::{is_test_path, RulesConfig};
 use codeguard_domain::models::{Category, Issue, ScannedFile, Severity};
 use codeguard_domain::util::{fingerprint, truncate_str};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 const SECRET_SUFFIXES: &[&str] = &[
     "hmac",
@@ -62,6 +62,15 @@ fn historical_comment_re() -> &'static Regex {
 /// Run AST-based AI-hygiene checks (escape hatches, secret equality, historical comments,
 /// and anti-fake-test assertions) on a single file.
 pub fn check_file_hygiene(file: &ScannedFile, cfg: &RulesConfig) -> Vec<Issue> {
+    let parsed = ParsedFile::parse(file);
+    check_file_hygiene_with_parsed(file, &parsed, cfg)
+}
+
+pub fn check_file_hygiene_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &RulesConfig,
+) -> Vec<Issue> {
     let run_escape = cfg.enable_anti_escape_hatches;
     let run_hist = cfg.enable_historical_comments;
     let run_test = cfg.enable_anti_test_gaming && is_test_path(&file.rel_path);
@@ -70,13 +79,8 @@ pub fn check_file_hygiene(file: &ScannedFile, cfg: &RulesConfig) -> Vec<Issue> {
     }
 
     let mut out = Vec::new();
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (line_offset, script) in extract_vue_script_blocks(&file.content) {
-            analyze_block(file, &script, "ts", lang.clone(), line_offset, cfg, &mut out);
-        }
-    } else if let Some(lang) = language_for_file(&file.rel_path, file.lang) {
-        analyze_block(file, &file.content, file.lang, lang, 0, cfg, &mut out);
+    for block in &parsed.blocks {
+        analyze_block(file, block, cfg, &mut out);
     }
     out
 }
@@ -92,19 +96,12 @@ struct HygieneCtx<'a> {
 
 fn analyze_block(
     file: &ScannedFile,
-    src: &str,
-    lang_code: &str,
-    lang: Language,
-    line_offset: usize,
+    block: &ParsedBlock<'_>,
     cfg: &RulesConfig,
     out: &mut Vec<Issue>,
 ) {
-    let mut parser = Parser::new();
-    if parser.set_language(&lang).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(src, None) else { return };
-    let root = tree.root_node();
+    let root = block.tree.root_node();
+    let src = block.src.as_ref();
     let is_test = is_test_path(&file.rel_path);
 
     let mut comments = Vec::new();
@@ -114,8 +111,8 @@ fn analyze_block(
         bytes: src.as_bytes(),
         lines: src.lines().collect(),
         comments,
-        lang: lang_code,
-        line_offset,
+        lang: block.lang,
+        line_offset: block.line_offset,
     };
 
     if cfg.enable_anti_escape_hatches && !is_test {

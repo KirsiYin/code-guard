@@ -9,16 +9,48 @@ use std::time::{Duration, Instant};
 
 const FILE_CACHE_IDLE_TTL: Duration = Duration::from_secs(120);
 
-/// Limit the global Rayon thread pool for long-lived MCP server daemons so 12-16 worker threads
-/// do not pin per-thread allocator arenas in RSS while idle.
-pub fn configure_mcp_thread_pool() {
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let threads = cores.clamp(2, 4);
+/// Compute CPU-friendly Rayon worker count:
+/// - `CODEGUARD_THREADS=0` -> use all available cores (useful on CI)
+/// - `CODEGUARD_THREADS=N` -> use `N` threads (`1..=max(cores*2, 16)` to guard against accidental DoS)
+/// - unset/invalid         -> `(cores / 2).clamp(1, 4)` so 4-vCPU dev machines cap at 2 threads (~50% CPU)
+///   and 8+ core machines cap at 4 threads, leaving headroom for IDE/LSP/OS.
+pub fn resolve_thread_count(cores: usize, env_override: Option<&str>) -> usize {
+    if let Some(raw) = env_override
+        && let Ok(parsed) = raw.trim().parse::<usize>()
+    {
+        let max_threads = cores.max(1).saturating_mul(2).max(16);
+        return if parsed == 0 {
+            cores.max(1)
+        } else {
+            parsed.min(max_threads)
+        };
+    }
+    (cores / 2).clamp(1, 4)
+}
+
+/// Configure the global Rayon thread pool once at process startup.
+/// Pass `Some(1)` for single-file hooks (`pre-edit` / `post-edit`), or `None` to use
+/// `CODEGUARD_THREADS` / `(cores / 2).clamp(1, 4)`.
+pub fn configure_thread_pool(explicit_threads: Option<usize>) {
+    let threads = match explicit_threads {
+        Some(n) => n.max(1),
+        None => {
+            let cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            let env_val = std::env::var("CODEGUARD_THREADS").ok();
+            resolve_thread_count(cores, env_val.as_deref())
+        }
+    };
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build_global();
+}
+
+/// Limit the global Rayon thread pool for long-lived MCP server daemons so worker threads
+/// do not saturate vCPUs or pin per-thread allocator arenas in RSS while idle.
+pub fn configure_mcp_thread_pool() {
+    configure_thread_pool(None);
 }
 
 /// Memory-efficient in-memory session cache shared by MCP server and services so repeated queries

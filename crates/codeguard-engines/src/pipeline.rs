@@ -1,15 +1,20 @@
-use crate::ast::{check_file_complexity_issues, check_file_hygiene, detect_hardcoded_fallbacks};
-use crate::constants::{check_file_constants, ConstantIndex};
-use crate::deadcode::detect_unused_imports_for_file;
-use crate::naming::check_file_naming;
+use crate::ast::{
+    check_file_complexity_issues_with_parsed, check_file_hygiene_with_parsed,
+    detect_hardcoded_fallbacks_with_parsed,
+};
+use crate::constants::{check_file_constants_with_parsed, ConstantIndex};
+use crate::deadcode::detect_unused_imports_for_file_with_parsed;
+use crate::naming::check_file_naming_with_parsed;
+use crate::parser::ParsedFile;
 use crate::rules::{scan_single_file, CompiledRule};
-use crate::templates::{check_file_architecture, check_file_templates};
+use crate::templates::{check_file_architecture_with_parsed, check_file_templates};
 use codeguard_domain::config::CodeguardConfig;
 use codeguard_domain::models::{Issue, ScannedFile};
 use rayon::prelude::*;
 use std::borrow::Borrow;
 
 /// Single source of truth for per-file analysis across Hooks, MCP (`codeguard_check_file`), and Repo Audit.
+/// Parses each source file with Tree-sitter **once** (`ParsedFile`) and shares the AST across all analyzers.
 pub fn analyze_single_file(
     file: &ScannedFile,
     cfg: &CodeguardConfig,
@@ -19,20 +24,27 @@ pub fn analyze_single_file(
 ) -> Vec<Issue> {
     let mut issues = scan_single_file(file, compiled_rules);
     issues.extend(check_file_templates(file, &cfg.templates));
-    issues.extend(check_file_architecture(file, &cfg.architecture));
-    issues.extend(check_file_naming(file, &cfg.naming));
-    issues.extend(detect_hardcoded_fallbacks(file));
-    issues.extend(check_file_hygiene(file, &cfg.rules));
-    issues.extend(check_file_complexity_issues(file, &cfg.complexity));
+
+    let parsed = ParsedFile::parse(file);
+    issues.extend(check_file_architecture_with_parsed(file, &parsed, &cfg.architecture));
+    issues.extend(check_file_naming_with_parsed(file, &parsed, &cfg.naming));
+    issues.extend(detect_hardcoded_fallbacks_with_parsed(file, &parsed));
+    issues.extend(check_file_hygiene_with_parsed(file, &parsed, &cfg.rules));
+    issues.extend(check_file_complexity_issues_with_parsed(file, &parsed, &cfg.complexity));
 
     if cfg.constants.enabled {
         let empty = ConstantIndex::default();
         let active_idx = const_index.unwrap_or(&empty);
-        issues.extend(check_file_constants(file, active_idx, &cfg.constants));
+        issues.extend(check_file_constants_with_parsed(
+            file,
+            &parsed,
+            active_idx,
+            &cfg.constants,
+        ));
     }
 
     if include_unused_imports {
-        issues.extend(detect_unused_imports_for_file(file));
+        issues.extend(detect_unused_imports_for_file_with_parsed(file, &parsed));
     }
 
     issues

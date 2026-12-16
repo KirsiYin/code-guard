@@ -39,8 +39,8 @@ bash install.sh --install-rust
 # Cài bản mới nhất trên nhánh main:
 cargo install --git https://github.com/KirsiYin/code-guard.git --force
 
-# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.13.1):
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.13.1 --force
+# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.13.2):
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.13.2 --force
 ```
 
 **Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
@@ -452,6 +452,7 @@ codeguard --version
 | AI không sửa được `.codeguard.yml` / `.codeguard/rules/*.yml` | Đúng thiết kế bảo vệ (`protected_paths` trong `PreToolUse`). Bạn tự sửa tay hoặc duyệt cho phép, hoặc dùng MCP `codeguard_promote_rule` để thêm rule vào `promoted.yml`. |
 | Sau khi bật thêm rule mới (`complexity`, `templates`, `naming`) hoặc nâng từ `v0.9` lên `v0.11` bị báo nhiều lỗi cũ / duplicate mới | Chạy `codeguard baseline` 1 lần để khóa mốc Ratchet mới vào `.codeguard/baseline.json` (bản `v0.11` đổi duplicate sang AST token-hash); từ đó chỉ chặn lỗi **mới phát sinh**. |
 | Dự án đã có `eslint.config.*` dùng preset ngoài (`extends` từ `node_modules`) nhưng CodeGuard chưa khớp ngưỡng | Chạy `codeguard sync-config` để giải nén và cache rule cuối cùng của ESLint vào `.codeguard/tool-config-cache.json` (hoặc đặt `inherit_tool_configs: delegate` nếu muốn giao hẳn cho `npm run lint` trong `extra_checks`). |
+| Muốn chỉnh mức dùng CPU khi chạy `audit` / `serve` (máy dev 4 vCPU hoặc chạy full-core trên CI) | Mặc định CodeGuard giới hạn `(cores / 2).clamp(1, 4)` thread (máy 4 vCPU dùng 2 thread để chừa CPU cho IDE/LSP). Trên CI có thể đặt `CODEGUARD_THREADS=0` để dùng toàn bộ core, hoặc `CODEGUARD_THREADS=N` để chốt số thread cụ thể. |
 
 ---
 

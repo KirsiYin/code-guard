@@ -81,3 +81,4 @@ CodeGuard follows a compile-time enforced Hexagonal / Layered Workspace architec
 - **Workspace boundary:** MCP file-reading tools enforce that target paths resolve inside the configured repository root.
 - **Deep checks (`--deep`):** Executes compiler/linter commands configured in `.codeguard.yml` (`extra_checks`). Only run `--deep` on trusted repositories.
 - **Portable configs:** `codeguard init` generates portable configs referencing `codeguard` via `PATH` by default (safe to commit and share across teammates). Use `--absolute-paths` only if a local GUI IDE cannot resolve `codeguard` from `PATH`.
+- **CPU thread budget (`CODEGUARD_THREADS`):** Parallel scans default to `(cores / 2).clamp(1, 4)` (e.g., 2 threads on a 4-vCPU dev machine, 4 threads on 8+ cores) so IDE/LSP stays responsive. Set `CODEGUARD_THREADS=0` on CI to use all cores, or `CODEGUARD_THREADS=N` for an explicit cap.

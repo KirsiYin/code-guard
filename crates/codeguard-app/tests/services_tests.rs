@@ -434,3 +434,56 @@ fn v0131_workspace_session_lifecycle_drop_analyses_and_idle_eviction() {
     assert!(cold.sym_index.as_ref().unwrap().analyses.is_empty());
     assert_eq!(cold.cached_files_len(), cold.total_files);
 }
+
+#[test]
+fn v0132_thread_count_policy_and_post_edit_fast_path() {
+    use codeguard_app::session_cache::resolve_thread_count;
+
+    // CPU-safe default: half cores clamped to 1..=4 (so 4-vCPU machine uses 2 threads, not 4)
+    assert_eq!(resolve_thread_count(1, None), 1);
+    assert_eq!(resolve_thread_count(2, None), 1);
+    assert_eq!(resolve_thread_count(4, None), 2);
+    assert_eq!(resolve_thread_count(6, None), 3);
+    assert_eq!(resolve_thread_count(8, None), 4);
+    assert_eq!(resolve_thread_count(16, None), 4);
+    // Explicit env override: 0 = full cores (CI), N = clamped count, invalid = fallback
+    assert_eq!(resolve_thread_count(4, Some("0")), 4);
+    assert_eq!(resolve_thread_count(4, Some("3")), 3);
+    assert_eq!(resolve_thread_count(4, Some("10000")), 16);
+    assert_eq!(resolve_thread_count(16, Some("10000")), 32);
+    assert_eq!(resolve_thread_count(4, Some("invalid")), 2);
+
+    // Fast post-edit path skips full-workspace ConstantIndex while still enforcing single-file rules
+    let tmp = TempRepo::new("post_edit_fast");
+    let r = tmp.path();
+    seed_sample_repo(r);
+    let cfg = GovernanceService::load_config(r).unwrap();
+
+    let fast = AuditService::check_single_file_fast(
+        r,
+        &cfg,
+        "src/Application/Services/OrderService.cs",
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(
+        !fast.issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"),
+        "check_single_file_fast must skip cross-file ConstantIndex build"
+    );
+
+    let mut sess = WorkspaceSession::new();
+    let cached = AuditService::check_single_file(
+        r,
+        &cfg,
+        Some(&mut sess),
+        "src/Application/Services/OrderService.cs",
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        cached.issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"),
+        "MCP check_single_file with WorkspaceSession must still detect ast.known-constant-literal"
+    );
+}

@@ -1,41 +1,26 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
+use crate::parser::{node_text, ParsedFile};
 use codeguard_domain::models::{OutlineEntry, ScannedFile};
 use codeguard_domain::util::truncate_str;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 pub fn extract_outline(file: &ScannedFile) -> Vec<OutlineEntry> {
-    let mut entries = Vec::new();
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-            collect_outline_for_lang(&script_src, start_line, lang.clone(), "ts", &mut entries);
-        }
-        return entries;
-    }
-
-    if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        collect_outline_for_lang(&file.content, 0, language, file.lang, &mut entries);
-    }
-    entries
+    let parsed = ParsedFile::parse(file);
+    extract_outline_with_parsed(&parsed)
 }
 
-fn collect_outline_for_lang(
-    source: &str,
-    line_offset: usize,
-    language: Language,
-    lang: &str,
-    out: &mut Vec<OutlineEntry>,
-) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
+pub fn extract_outline_with_parsed(parsed: &ParsedFile<'_>) -> Vec<OutlineEntry> {
+    let mut entries = Vec::new();
+    for block in &parsed.blocks {
+        walk_outline(
+            block.tree.root_node(),
+            block.src.as_bytes(),
+            block.line_offset,
+            block.lang,
+            None,
+            &mut entries,
+        );
     }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    let root = tree.root_node();
-    let src = source.as_bytes();
-    walk_outline(root, src, line_offset, lang, None, out);
+    entries
 }
 
 fn named_outline(node: Node, src: &[u8], label: &'static str) -> Option<(&'static str, String)> {

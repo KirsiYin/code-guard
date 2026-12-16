@@ -751,9 +751,12 @@ fn looks_like_code(s: &str) -> bool {
         || PREFIXES.iter().any(|p| s.starts_with(p))
 }
 
-/// Single-file AST check for unused imports (used by PostToolUse hook).
-pub fn detect_unused_imports_for_file(file: &ScannedFile) -> Vec<Issue> {
-    let ast_info = crate::ast::analyze_file_ast(file);
+/// Single-file AST check for unused imports (used by `analyze_single_file` / PostToolUse hook).
+pub fn detect_unused_imports_for_file_with_parsed(
+    file: &ScannedFile,
+    parsed: &crate::parser::ParsedFile<'_>,
+) -> Vec<Issue> {
+    let ast_info = crate::ast::analyze_file_ast_with_parsed(file, parsed);
     let mut issues = Vec::new();
     for imp in &ast_info.imports {
         let count = ast_info.ident_counts.get(&imp.name).copied().unwrap_or(0);

@@ -1,35 +1,42 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
+use crate::parser::{node_text, ParsedFile};
 use codeguard_domain::config::ComplexityConfig;
 use codeguard_domain::models::{AuditOptions, Category, FunctionComplexity, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use std::borrow::Borrow;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 pub fn analyze_file_complexity(file: &ScannedFile) -> Vec<FunctionComplexity> {
-    let p_low = file.rel_path.to_lowercase();
-    if p_low.contains(".spec.")
-        || p_low.contains(".test.")
-        || p_low.contains("/__tests__/")
-        || p_low.starts_with("__tests__/")
-        || p_low.contains("/tests/")
-        || p_low.starts_with("tests/")
-        || p_low.contains(".stories.")
-        || p_low.contains("/migrations/")
-    {
+    if is_complexity_excluded_path(&file.rel_path) {
         return Vec::new();
     }
+    let parsed = ParsedFile::parse(file);
+    analyze_file_complexity_with_parsed(file, &parsed)
+}
 
-    let mut out = Vec::new();
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-            collect_complexity_in_source(&script_src, start_line, lang.clone(), "ts", file, &mut out);
-        }
-        return out;
+fn is_complexity_excluded_path(rel_path: &str) -> bool {
+    if codeguard_domain::config::is_test_path(rel_path) {
+        return true;
     }
+    let p_low = rel_path.to_lowercase();
+    p_low.contains(".stories.") || p_low.contains("/migrations/")
+}
 
-    if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        collect_complexity_in_source(&file.content, 0, language, file.lang, file, &mut out);
+pub fn analyze_file_complexity_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+) -> Vec<FunctionComplexity> {
+    if is_complexity_excluded_path(&file.rel_path) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for block in &parsed.blocks {
+        let ctx = ComplexityCtx {
+            src: block.src.as_bytes(),
+            line_offset: block.line_offset,
+            lang: block.lang,
+            file,
+        };
+        walk_complexity_fns(&ctx, block.tree.root_node(), None, &mut out);
     }
     out
 }
@@ -39,30 +46,6 @@ struct ComplexityCtx<'a> {
     line_offset: usize,
     lang: &'a str,
     file: &'a ScannedFile,
-}
-
-fn collect_complexity_in_source(
-    source: &str,
-    line_offset: usize,
-    language: Language,
-    lang: &str,
-    file: &ScannedFile,
-    out: &mut Vec<FunctionComplexity>,
-) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    let ctx = ComplexityCtx {
-        src: source.as_bytes(),
-        line_offset,
-        lang,
-        file,
-    };
-    walk_complexity_fns(&ctx, tree.root_node(), None, out);
 }
 
 fn extract_parent_name(node: Node, src: &[u8]) -> Option<String> {
@@ -330,12 +313,16 @@ fn check_file_max_lines(file: &ScannedFile, cfg: &ComplexityConfig) -> Option<Is
     })
 }
 
-fn check_file_max_imports(file: &ScannedFile, cfg: &ComplexityConfig) -> Option<Issue> {
+fn check_file_max_imports(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &ComplexityConfig,
+) -> Option<Issue> {
     let max_imp = cfg.max_imports?;
     if max_imp == 0 || codeguard_domain::config::is_test_path(&file.rel_path) {
         return None;
     }
-    let count = count_file_imports(file);
+    let count = count_file_imports_with_parsed(parsed);
     if count <= max_imp {
         return None;
     }
@@ -388,26 +375,12 @@ fn count_ast_imports(node: Node, lang: &str) -> usize {
     count
 }
 
-fn count_file_imports(file: &ScannedFile) -> usize {
-    let mut total = 0usize;
-    let mut run = |src: &str, language: Language, lang_code: &str| {
-        let mut parser = Parser::new();
-        if parser.set_language(&language).is_err() {
-            return;
-        }
-        if let Some(tree) = parser.parse(src, None) {
-            total += count_ast_imports(tree.root_node(), lang_code);
-        }
-    };
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (_, script) in extract_vue_script_blocks(&file.content) {
-            run(&script, lang.clone(), "ts");
-        }
-    } else if let Some(lang) = language_for_file(&file.rel_path, file.lang) {
-        run(&file.content, lang, file.lang);
-    }
-    total
+fn count_file_imports_with_parsed(parsed: &ParsedFile<'_>) -> usize {
+    parsed
+        .blocks
+        .iter()
+        .map(|b| count_ast_imports(b.tree.root_node(), b.lang))
+        .sum()
 }
 
 struct CallbackCheckCtx<'a> {
@@ -419,7 +392,11 @@ struct CallbackCheckCtx<'a> {
     line_offset: usize,
 }
 
-fn check_file_nested_callbacks(file: &ScannedFile, cfg: &ComplexityConfig) -> Vec<Issue> {
+fn check_file_nested_callbacks(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &ComplexityConfig,
+) -> Vec<Issue> {
     let Some(max_cb) = cfg.max_nested_callbacks else {
         return Vec::new();
     };
@@ -427,29 +404,17 @@ fn check_file_nested_callbacks(file: &ScannedFile, cfg: &ComplexityConfig) -> Ve
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut run = |src: &str, lang: Language, offset: usize| {
-        let mut parser = Parser::new();
-        if parser.set_language(&lang).is_err() {
-            return;
-        }
-        let Some(tree) = parser.parse(src, None) else { return };
+    for block in &parsed.blocks {
+        let src = block.src.as_ref();
         let ctx = CallbackCheckCtx {
             file,
             cfg,
             src_bytes: src.as_bytes(),
             lines: src.lines().collect(),
             max_cb,
-            line_offset: offset,
+            line_offset: block.line_offset,
         };
-        collect_deep_callbacks(tree.root_node(), 0, None, &ctx, &mut out);
-    };
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (offset, script) in extract_vue_script_blocks(&file.content) {
-            run(&script, lang.clone(), offset);
-        }
-    } else if let Some(lang) = language_for_file(&file.rel_path, file.lang) {
-        run(&file.content, lang, 0);
+        collect_deep_callbacks(block.tree.root_node(), 0, None, &ctx, &mut out);
     }
     out
 }
@@ -584,6 +549,18 @@ pub fn check_file_complexity_issues(
     if !cfg.enabled {
         return Vec::new();
     }
+    let parsed = ParsedFile::parse(file);
+    check_file_complexity_issues_with_parsed(file, &parsed, cfg)
+}
+
+pub fn check_file_complexity_issues_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &ComplexityConfig,
+) -> Vec<Issue> {
+    if !cfg.enabled {
+        return Vec::new();
+    }
     if let Some(exc) = build_globset(&cfg.exclude_paths) {
         if exc.is_match(&file.rel_path) {
             return Vec::new();
@@ -594,12 +571,12 @@ pub fn check_file_complexity_issues(
     if let Some(file_issue) = check_file_max_lines(file, cfg) {
         issues.push(file_issue);
     }
-    if let Some(imp_issue) = check_file_max_imports(file, cfg) {
+    if let Some(imp_issue) = check_file_max_imports(file, parsed, cfg) {
         issues.push(imp_issue);
     }
-    issues.extend(check_file_nested_callbacks(file, cfg));
+    issues.extend(check_file_nested_callbacks(file, parsed, cfg));
 
-    for f in analyze_file_complexity(file) {
+    for f in analyze_file_complexity_with_parsed(file, parsed) {
         let mut breaches = Vec::new();
         if f.cyclomatic > cfg.max_cc {
             breaches.push(format!("CC={} > {}", f.cyclomatic, cfg.max_cc));
