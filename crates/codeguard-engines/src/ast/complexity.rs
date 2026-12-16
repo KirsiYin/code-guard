@@ -2,6 +2,7 @@ use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
 use codeguard_domain::config::ComplexityConfig;
 use codeguard_domain::models::{AuditOptions, Category, FunctionComplexity, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
+use std::borrow::Borrow;
 use tree_sitter::{Language, Node, Parser};
 
 pub fn analyze_file_complexity(file: &ScannedFile) -> Vec<FunctionComplexity> {
@@ -508,8 +509,8 @@ fn collect_deep_callbacks(
 }
 
 /// Workspace-level directory fanout check (`complexity.dir_fanout`), scoped by `opts` across member files.
-pub fn check_dir_fanout(
-    files: &[ScannedFile],
+pub fn check_dir_fanout<T: Borrow<ScannedFile>>(
+    files: &[T],
     cfg: &ComplexityConfig,
     opts: &AuditOptions,
 ) -> Vec<Issue> {
@@ -522,7 +523,8 @@ pub fn check_dir_fanout(
     let exc = build_globset(&cfg.exclude_paths);
     let mut by_dir: std::collections::BTreeMap<(String, String), Vec<&str>> =
         std::collections::BTreeMap::new();
-    for f in files {
+    for item in files {
+        let f = item.borrow();
         if codeguard_domain::config::is_test_path(&f.rel_path) {
             continue;
         }

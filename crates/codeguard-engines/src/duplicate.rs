@@ -5,6 +5,7 @@ use codeguard_domain::models::{
 };
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Language, Node, Parser};
 
@@ -42,21 +43,20 @@ struct CodeToken {
     line: usize,
 }
 
-#[derive(Debug, Clone)]
+/// Compact 32-byte Copy window hit (zero heap String allocations per token position).
+#[derive(Debug, Clone, Copy)]
 struct WindowHit {
     hash: u128,
-    workspace: String,
-    file: String,
-    start_tok: usize,
-    start_line: usize,
-    end_line: usize,
-    preview: String,
+    file_idx: u32,
+    start_tok: u32,
+    start_line: u32,
+    end_line: u32,
 }
 
 /// Detect Type-1 and Type-2 (Baker relative-offset parameterized) duplicated code across all 7 languages.
 /// Keeps any duplicate group / tiny helper when at least one participating file matches `opts`.
-pub fn detect_duplicates(
-    files: &[ScannedFile],
+pub fn detect_duplicates<T: Borrow<ScannedFile> + Sync>(
+    files: &[T],
     cfg: &DuplicateConfig,
     opts: &AuditOptions,
 ) -> (Vec<DuplicateGroup>, Vec<Issue>) {
@@ -71,11 +71,14 @@ pub fn detect_duplicates(
 
     let hits: Vec<WindowHit> = target_files
         .par_iter()
-        .flat_map(|f| extract_file_windows(f, min_tokens, mode, cfg.skip_vue_template))
+        .enumerate()
+        .flat_map(|(idx, f)| {
+            extract_file_windows(idx as u32, f, min_tokens, mode, cfg.skip_vue_template)
+        })
         .collect();
 
     let raw_groups = group_duplicate_windows(hits, min_tokens);
-    let (groups, mut issues) = build_expanded_reports(raw_groups, min_lines, opts);
+    let (groups, mut issues) = build_expanded_reports(raw_groups, &target_files, min_lines, opts);
     if cfg.check_duplicate_helpers {
         issues.extend(detect_duplicate_helpers(&target_files, opts));
     }
@@ -97,13 +100,14 @@ fn is_non_prod_duplicate_path(rel_path: &str) -> bool {
         || p.ends_with("seeder.ts")
 }
 
-fn filter_duplicate_targets<'a>(
-    files: &'a [ScannedFile],
+fn filter_duplicate_targets<'a, T: Borrow<ScannedFile>>(
+    files: &'a [T],
     exclude_paths: &[String],
 ) -> Vec<&'a ScannedFile> {
     let exclude_set = build_globset(exclude_paths);
     files
         .iter()
+        .map(Borrow::borrow)
         .filter(|f| {
             if is_non_prod_duplicate_path(&f.rel_path) {
                 return false;
@@ -218,6 +222,7 @@ fn mix64(h: u64, v: u64) -> u64 {
 }
 
 fn extract_file_windows(
+    file_idx: u32,
     file: &ScannedFile,
     min_tokens: usize,
     mode: CloneMode,
@@ -229,12 +234,11 @@ fn extract_file_windows(
     }
 
     let pre = precompute_token_arrays(&tokens, mode);
-    let src_lines: Vec<&str> = file.content.lines().collect();
     let min_non_lit = (min_tokens / 2) as u32;
     let mut out = Vec::new();
 
     if mode != CloneMode::Mild {
-        extract_rolling_windows(file, &pre, &src_lines, min_tokens, min_non_lit, &mut out);
+        extract_rolling_windows(file_idx, &pre, min_tokens, min_non_lit, &mut out);
         return out;
     }
 
@@ -261,29 +265,20 @@ fn extract_file_windows(
             h2 = mix64(h2.rotate_left(7), v ^ 0x5555_aaaa_5555_aaaa);
         }
         let hash = ((h1 as u128) << 64) | (h2 as u128);
-        let start_line = pre.lines[i];
-        let end_line = pre.lines[i + min_tokens - 1];
-        let preview = src_lines
-            .get(start_line.saturating_sub(1))
-            .map(|l| truncate_str(l.trim(), 95))
-            .unwrap_or_default();
         out.push(WindowHit {
             hash,
-            workspace: file.workspace.clone(),
-            file: file.rel_path.clone(),
-            start_tok: i,
-            start_line,
-            end_line,
-            preview,
+            file_idx,
+            start_tok: i as u32,
+            start_line: pre.lines[i] as u32,
+            end_line: pre.lines[i + min_tokens - 1] as u32,
         });
     }
     out
 }
 
 fn extract_rolling_windows(
-    file: &ScannedFile,
+    file_idx: u32,
     pre: &PrecomputedTokens,
-    src_lines: &[&str],
     w: usize,
     min_non_lit: u32,
     out: &mut Vec<WindowHit>,
@@ -323,20 +318,12 @@ fn extract_rolling_windows(
         {
             continue;
         }
-        let start_line = pre.lines[i];
-        let end_line = pre.lines[i + w - 1];
-        let preview = src_lines
-            .get(start_line.saturating_sub(1))
-            .map(|l| truncate_str(l.trim(), 95))
-            .unwrap_or_default();
         out.push(WindowHit {
             hash: ((h1 as u128) << 64) | (h2 as u128),
-            workspace: file.workspace.clone(),
-            file: file.rel_path.clone(),
-            start_tok: i,
-            start_line,
-            end_line,
-            preview,
+            file_idx,
+            start_tok: i as u32,
+            start_line: pre.lines[i] as u32,
+            end_line: pre.lines[i + w - 1] as u32,
         });
     }
 }
@@ -573,27 +560,28 @@ fn tokenize_plain_fallback(content: &str, line_offset: usize, out: &mut Vec<Code
     }
 }
 
-fn group_duplicate_windows(hits: Vec<WindowHit>, min_tokens: usize) -> Vec<(String, Vec<WindowHit>)> {
-    let mut grouped: HashMap<u128, Vec<WindowHit>> = HashMap::new();
-    for h in hits {
-        grouped.entry(h.hash).or_default().push(h);
+/// Flat in-place parallel sort + adjacent chunk scan (eliminates ~650k single-element HashMap Vecs).
+fn group_duplicate_windows(mut hits: Vec<WindowHit>, min_tokens: usize) -> Vec<(String, Vec<WindowHit>)> {
+    hits.par_sort_unstable_by_key(|h| h.hash);
+    let min_tok_u32 = min_tokens as u32;
+    let mut raw_groups: Vec<(String, Vec<WindowHit>)> = Vec::new();
+    for chunk in hits.chunk_by(|a, b| a.hash == b.hash) {
+        if chunk.len() < 2 {
+            continue;
+        }
+        let first_file = chunk[0].file_idx;
+        let has_multi_files = chunk.iter().any(|h| h.file_idx != first_file);
+        let is_dup = if has_multi_files {
+            true
+        } else {
+            let min_t = chunk.iter().map(|h| h.start_tok).min().unwrap_or(0);
+            let max_t = chunk.iter().map(|h| h.start_tok).max().unwrap_or(0);
+            max_t >= min_t.saturating_add(min_tok_u32)
+        };
+        if is_dup {
+            raw_groups.push((format!("{:032x}", chunk[0].hash), chunk.to_vec()));
+        }
     }
-    let mut raw_groups: Vec<(String, Vec<WindowHit>)> = grouped
-        .into_iter()
-        .filter(|(_, list)| {
-            let unique_files: HashSet<&str> = list.iter().map(|h| h.file.as_str()).collect();
-            if unique_files.len() >= 2 {
-                return true;
-            }
-            if list.len() >= 2 {
-                let min_t = list.iter().map(|h| h.start_tok).min().unwrap_or(0);
-                let max_t = list.iter().map(|h| h.start_tok).max().unwrap_or(0);
-                return max_t >= min_t + min_tokens;
-            }
-            false
-        })
-        .map(|(h, list)| (format!("{h:032x}"), list))
-        .collect();
     raw_groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
     raw_groups
 }
@@ -627,29 +615,46 @@ fn merge_location_lists(dst: &mut [DuplicateLocation], src: &[DuplicateLocation]
     }
 }
 
+fn extract_preview_line(file: &ScannedFile, start_line: usize) -> String {
+    file.content
+        .lines()
+        .nth(start_line.saturating_sub(1))
+        .map(|l| truncate_str(l.trim(), 95))
+        .unwrap_or_default()
+}
+
 fn normalize_group_locations(
     mut list: Vec<WindowHit>,
+    target_files: &[&ScannedFile],
 ) -> Option<(String, String, Vec<DuplicateLocation>)> {
-    list.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start_line.cmp(&b.start_line)));
+    list.sort_by(|a, b| {
+        let fa = &target_files[a.file_idx as usize].rel_path;
+        let fb = &target_files[b.file_idx as usize].rel_path;
+        fa.cmp(fb).then_with(|| a.start_line.cmp(&b.start_line))
+    });
     let mut locs: Vec<DuplicateLocation> = Vec::new();
     let mut primary_ws = String::new();
     let mut preview = String::new();
 
     for h in list {
-        if let Some(last) = locs.last_mut() {
-            if last.file == h.file && h.start_line <= last.end_line + 1 {
-                last.end_line = last.end_line.max(h.end_line);
-                continue;
-            }
+        let sf = target_files[h.file_idx as usize];
+        let start_line = h.start_line as usize;
+        let end_line = h.end_line as usize;
+        if let Some(last) = locs.last_mut()
+            && last.file == sf.rel_path
+            && start_line <= last.end_line + 1
+        {
+            last.end_line = last.end_line.max(end_line);
+            continue;
         }
         if primary_ws.is_empty() {
-            primary_ws = h.workspace;
-            preview = h.preview;
+            primary_ws = sf.workspace.clone();
+            preview = extract_preview_line(sf, start_line);
         }
         locs.push(DuplicateLocation {
-            file: h.file,
-            start_line: h.start_line,
-            end_line: h.end_line,
+            file: sf.rel_path.clone(),
+            start_line,
+            end_line,
         });
     }
     if locs.len() < 2 {
@@ -680,17 +685,26 @@ fn location_heavily_overlaps(
     false
 }
 
-fn merge_adjacent_groups(mut raw_groups: Vec<(String, Vec<WindowHit>)>) -> Vec<MergedClone> {
+fn merge_adjacent_groups(
+    mut raw_groups: Vec<(String, Vec<WindowHit>)>,
+    target_files: &[&ScannedFile],
+) -> Vec<MergedClone> {
     raw_groups.sort_by(|(_, a), (_, b)| {
-        let fa = a.iter().map(|h| (&h.file, h.start_line)).min();
-        let fb = b.iter().map(|h| (&h.file, h.start_line)).min();
+        let fa = a
+            .iter()
+            .map(|h| (&target_files[h.file_idx as usize].rel_path, h.start_line))
+            .min();
+        let fb = b
+            .iter()
+            .map(|h| (&target_files[h.file_idx as usize].rel_path, h.start_line))
+            .min();
         fa.cmp(&fb)
     });
 
     let mut merged: Vec<MergedClone> = Vec::new();
     let mut by_primary: HashMap<String, Vec<usize>> = HashMap::new();
     for (hash, list) in raw_groups {
-        let Some((ws, preview, locs)) = normalize_group_locations(list) else {
+        let Some((ws, preview, locs)) = normalize_group_locations(list, target_files) else {
             continue;
         };
         let primary_file = locs[0].file.clone();
@@ -730,10 +744,11 @@ fn merge_adjacent_groups(mut raw_groups: Vec<(String, Vec<WindowHit>)>) -> Vec<M
 
 fn build_expanded_reports(
     raw_groups: Vec<(String, Vec<WindowHit>)>,
+    target_files: &[&ScannedFile],
     min_lines: usize,
     opts: &AuditOptions,
 ) -> (Vec<DuplicateGroup>, Vec<Issue>) {
-    let merged = merge_adjacent_groups(raw_groups);
+    let merged = merge_adjacent_groups(raw_groups, target_files);
     let mut claimed: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let mut groups = Vec::new();
     let mut issues = Vec::new();

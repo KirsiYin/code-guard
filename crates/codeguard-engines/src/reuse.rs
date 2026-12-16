@@ -42,6 +42,12 @@ impl SymbolIndex {
         Self { symbols, analyses }
     }
 
+    /// Release per-file AST `ident_counts` analyses (~40-60 MB) when only symbol search is needed
+    /// (e.g. long-lived `WorkspaceSession` in `codeguard serve`).
+    pub fn drop_analyses(&mut self) {
+        self.analyses = Vec::new();
+    }
+
     pub fn search(
         &self,
         query: &str,

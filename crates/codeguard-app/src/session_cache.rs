@@ -7,14 +7,31 @@ use codeguard_infra::source_loader::collect_all_files;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// In-memory session cache shared by MCP server and services so repeated queries
-/// (`find_reuse`, `references`, `context`, `check_file`) run in < 5-15 ms.
+const FILE_CACHE_IDLE_TTL: Duration = Duration::from_secs(120);
+
+/// Limit the global Rayon thread pool for long-lived MCP server daemons so 12-16 worker threads
+/// do not pin per-thread allocator arenas in RSS while idle.
+pub fn configure_mcp_thread_pool() {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let threads = cores.clamp(2, 4);
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global();
+}
+
+/// Memory-efficient in-memory session cache shared by MCP server and services so repeated queries
+/// (`find_reuse`, `references`, `context`, `check_file`) run in < 5-15 ms without holding
+/// hundreds of MB of raw file contents or AST `ident_counts` in RAM permanently.
 #[derive(Default)]
 pub struct WorkspaceSession {
-    pub files: Vec<ScannedFile>,
+    files: Vec<ScannedFile>,
+    pub total_files: usize,
     pub sym_index: Option<SymbolIndex>,
     pub const_index: Option<ConstantIndex>,
     last_refresh: Option<Instant>,
+    files_last_used: Option<Instant>,
     last_git_sig: String,
 }
 
@@ -23,7 +40,30 @@ impl WorkspaceSession {
         Self::default()
     }
 
+    /// Number of raw `ScannedFile` buffers currently retained in memory.
+    pub fn cached_files_len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Refresh compact `SymbolIndex` (symbols only, `analyses` dropped immediately) & `ConstantIndex`.
+    /// Does NOT keep raw `files` contents in RAM unless explicitly requested via `ensure_files_loaded`.
     pub fn ensure_fresh(&mut self, root: &Path, cfg: &CodeguardConfig) {
+        self.refresh(root, cfg, false);
+    }
+
+    /// Lazily load raw `ScannedFile` contents only for tools that genuinely scan full source
+    /// (`codeguard_references`, `codeguard_complexity`), reading from disk at most once per refresh.
+    pub fn ensure_files_loaded(&mut self, root: &Path, cfg: &CodeguardConfig) -> &[ScannedFile] {
+        self.refresh(root, cfg, true);
+        if self.files.is_empty() && self.total_files > 0 {
+            self.files = collect_all_files(root, cfg);
+            self.total_files = self.files.len();
+        }
+        self.files_last_used = Some(Instant::now());
+        &self.files
+    }
+
+    fn refresh(&mut self, root: &Path, cfg: &CodeguardConfig, keep_files: bool) {
         let should_check = match self.last_refresh {
             None => true,
             Some(t) => t.elapsed() >= Duration::from_secs(3),
@@ -39,17 +79,43 @@ impl WorkspaceSession {
         }
 
         let files = collect_all_files(root, cfg);
-        let idx = SymbolIndex::build(&files);
+        self.total_files = files.len();
+        let mut idx = SymbolIndex::build(&files);
+        idx.drop_analyses(); // Free ~40-60 MB of per-file ident_counts unused by MCP queries
         let cidx = ConstantIndex::build(&files, &cfg.constants);
-        self.files = files;
+        if keep_files {
+            self.files = files;
+            self.files_last_used = Some(Instant::now());
+        } else {
+            self.files = Vec::new();
+            self.files_last_used = None;
+        }
         self.sym_index = Some(idx);
         self.const_index = Some(cidx);
         self.last_git_sig = sig;
         self.last_refresh = Some(Instant::now());
     }
 
+    /// Release raw `ScannedFile` buffer once it has been idle for `FILE_CACHE_IDLE_TTL`.
+    pub fn evict_idle_files(&mut self) {
+        self.evict_idle_files_after(FILE_CACHE_IDLE_TTL);
+    }
+
+    /// Release raw `ScannedFile` buffer once it has been idle for at least `ttl`.
+    pub fn evict_idle_files_after(&mut self, ttl: Duration) {
+        if let Some(last) = self.files_last_used
+            && last.elapsed() >= ttl
+            && !self.files.is_empty()
+        {
+            self.files = Vec::new();
+            self.files_last_used = None;
+        }
+    }
+
     pub fn invalidate(&mut self) {
         self.last_refresh = None;
+        self.files_last_used = None;
+        self.files = Vec::new();
         self.sym_index = None;
         self.const_index = None;
     }

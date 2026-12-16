@@ -99,10 +99,7 @@ impl NavigationService {
 
         let owned_files: Vec<ScannedFile>;
         let files: &[ScannedFile] = match session {
-            Some(sess) => {
-                sess.ensure_fresh(root, cfg);
-                &sess.files
-            }
+            Some(sess) => sess.ensure_files_loaded(root, cfg),
             None => {
                 owned_files = collect_all_files(root, cfg);
                 &owned_files
@@ -141,7 +138,7 @@ impl NavigationService {
                     .collect();
                 ReuseSearchResult {
                     total_indexed: idx.symbols.len(),
-                    total_files: sess.files.len(),
+                    total_files: sess.total_files,
                     matches,
                 }
             }
@@ -173,10 +170,7 @@ impl NavigationService {
         let start = Instant::now();
         let owned_files: Vec<ScannedFile>;
         let files: &[ScannedFile] = match session {
-            Some(sess) => {
-                sess.ensure_fresh(root, cfg);
-                &sess.files
-            }
+            Some(sess) => sess.ensure_files_loaded(root, cfg),
             None => {
                 owned_files = collect_all_files(root, cfg);
                 &owned_files

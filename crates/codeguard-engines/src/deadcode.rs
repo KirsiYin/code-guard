@@ -18,6 +18,10 @@ pub fn detect_deadcode(
     if !cfg.enabled {
         return Vec::new();
     }
+    debug_assert!(
+        files.is_empty() || !sym_index.analyses.is_empty(),
+        "detect_deadcode requires a full SymbolIndex (not one where drop_analyses() was called)"
+    );
     let owned_graph;
     let graph = match prebuilt_graph {
         Some(g) => g,

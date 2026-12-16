@@ -7,6 +7,7 @@ use crate::templates::{check_file_architecture, check_file_templates};
 use codeguard_domain::config::CodeguardConfig;
 use codeguard_domain::models::{Issue, ScannedFile};
 use rayon::prelude::*;
+use std::borrow::Borrow;
 
 /// Single source of truth for per-file analysis across Hooks, MCP (`codeguard_check_file`), and Repo Audit.
 pub fn analyze_single_file(
@@ -37,15 +38,15 @@ pub fn analyze_single_file(
     issues
 }
 
-/// Parallel execution of the unified single-file pipeline across target files.
-pub fn analyze_files_parallel(
-    files: &[ScannedFile],
+/// Parallel execution of the unified single-file pipeline across target files (borrows zero-copy).
+pub fn analyze_files_parallel<T: Borrow<ScannedFile> + Sync>(
+    files: &[T],
     cfg: &CodeguardConfig,
     compiled_rules: &[CompiledRule],
     const_index: Option<&ConstantIndex>,
 ) -> Vec<Issue> {
     files
         .par_iter()
-        .flat_map(|f| analyze_single_file(f, cfg, compiled_rules, const_index, false))
+        .flat_map(|f| analyze_single_file(f.borrow(), cfg, compiled_rules, const_index, false))
         .collect()
 }

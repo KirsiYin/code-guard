@@ -73,10 +73,9 @@ impl AuditService {
         let all_files = collect_scoped_files(root, cfg, opts.workspace_filter);
         let tool_policies = load_all_workspace_tool_policies(root, cfg);
 
-        let target_files: Vec<ScannedFile> = all_files
+        let target_files: Vec<&ScannedFile> = all_files
             .iter()
             .filter(|f| file_matches_opts(f, opts))
-            .cloned()
             .collect();
 
         let mut issues = Vec::new();
@@ -311,7 +310,7 @@ fn compute_stale_baseline_count(
 
 fn aggregate_workspace_stats(
     cfg: &CodeguardConfig,
-    target_files: &[ScannedFile],
+    target_files: &[&ScannedFile],
     issues: &[Issue],
 ) -> Vec<WorkspaceStats> {
     let mut ws_file_counts: HashMap<String, usize> = HashMap::new();
@@ -688,7 +687,7 @@ fn run_single_file_phase(
     root: &Path,
     cfg: &CodeguardConfig,
     all_files: &[ScannedFile],
-    target_files: &[ScannedFile],
+    target_files: &[&ScannedFile],
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
 ) -> Result<Vec<Issue>> {
     let rules = AuditService::load_compiled_rules(root, cfg)?;
@@ -707,9 +706,9 @@ fn run_single_file_phase(
         ));
     }
 
-    let mut by_ws: HashMap<&str, Vec<ScannedFile>> = HashMap::new();
-    for f in target_files {
-        by_ws.entry(f.workspace.as_str()).or_default().push(f.clone());
+    let mut by_ws: HashMap<&str, Vec<&ScannedFile>> = HashMap::new();
+    for &f in target_files {
+        by_ws.entry(f.workspace.as_str()).or_default().push(f);
     }
     let mut out = Vec::new();
     for (ws_name, ws_files) in by_ws {
@@ -736,9 +735,9 @@ fn run_dir_fanout_phase(
     if tool_policies.is_empty() {
         return check_dir_fanout(all_files, &cfg.complexity, opts);
     }
-    let mut by_ws: HashMap<&str, Vec<ScannedFile>> = HashMap::new();
+    let mut by_ws: HashMap<&str, Vec<&ScannedFile>> = HashMap::new();
     for f in all_files {
-        by_ws.entry(f.workspace.as_str()).or_default().push(f.clone());
+        by_ws.entry(f.workspace.as_str()).or_default().push(f);
     }
     let mut out = Vec::new();
     for (ws_name, ws_files) in by_ws {
@@ -840,9 +839,9 @@ fn run_duplicate_phase(
         && cfg.workspaces.len() > 1
         && has_workspace_duplicate_overrides(cfg, tool_policies)
     {
-        let mut by_ws: HashMap<&str, Vec<ScannedFile>> = HashMap::new();
+        let mut by_ws: HashMap<&str, Vec<&ScannedFile>> = HashMap::new();
         for f in all_files {
-            by_ws.entry(f.workspace.as_str()).or_default().push(f.clone());
+            by_ws.entry(f.workspace.as_str()).or_default().push(f);
         }
         let mut all_groups = Vec::new();
         let mut all_issues = Vec::new();

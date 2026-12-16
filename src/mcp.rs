@@ -7,24 +7,52 @@ use codeguard_app::audit_service::AuditService;
 use codeguard_app::context_service::ContextService;
 use codeguard_app::governance_service::GovernanceService;
 use codeguard_app::navigation_service::NavigationService;
-use codeguard_app::session_cache::WorkspaceSession;
+use codeguard_app::session_cache::{configure_mcp_thread_pool, WorkspaceSession};
 use codeguard_domain::config::RuleDefinition;
 use codeguard_domain::models::{AuditOptions, Category, Severity};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+fn spawn_stdin_reader() -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    rx
+}
 
 pub fn serve_stdio(root: &Path) -> Result<()> {
-    let stdin = io::stdin();
+    configure_mcp_thread_pool();
+    let rx = spawn_stdin_reader();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut session = WorkspaceSession::new();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
+    loop {
+        let line = match rx.recv_timeout(IDLE_POLL_INTERVAL) {
             Ok(l) => l,
-            Err(_) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                session.evict_idle_files();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         };
+        session.evict_idle_files();
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

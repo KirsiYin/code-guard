@@ -392,3 +392,45 @@ fn v013_stale_baseline_shrink_check_and_multi_category_filter() {
         "--strict-baseline with --category must detect stale entries in those categories (C4)"
     );
 }
+
+#[test]
+fn v0131_workspace_session_lifecycle_drop_analyses_and_idle_eviction() {
+    use codeguard_app::session_cache::configure_mcp_thread_pool;
+    use std::time::Duration;
+
+    // Repeated calls must never panic
+    configure_mcp_thread_pool();
+    configure_mcp_thread_pool();
+
+    let tmp = TempRepo::new("session_lifecycle");
+    let r = tmp.path();
+    seed_sample_repo(r);
+    let cfg = GovernanceService::load_config(r).unwrap();
+
+    // 1. ensure_fresh populates compact symbols, drops analyses, and retains 0 raw file buffers
+    let mut sess = WorkspaceSession::new();
+    sess.ensure_fresh(r, &cfg);
+    assert!(sess.total_files >= 3);
+    assert_eq!(sess.cached_files_len(), 0, "ensure_fresh must not hold raw file buffers in RAM");
+    let sym_idx = sess.sym_index.as_ref().expect("sym_index populated");
+    assert!(!sym_idx.symbols.is_empty());
+    assert!(sym_idx.analyses.is_empty(), "analyses must be dropped in WorkspaceSession");
+
+    // 2. ensure_files_loaded populates files on demand while preserving sym_index
+    let loaded = sess.ensure_files_loaded(r, &cfg);
+    assert_eq!(loaded.len(), sess.total_files);
+    assert_eq!(sess.cached_files_len(), sess.total_files);
+    assert!(sess.sym_index.is_some());
+
+    // 3. evict_idle_files_after frees raw files once idle past TTL while keeping sym_index intact
+    sess.evict_idle_files_after(Duration::ZERO);
+    assert_eq!(sess.cached_files_len(), 0, "evict_idle_files must free raw file cache");
+    assert!(sess.sym_index.is_some());
+
+    // 4. Cold ensure_files_loaded builds index and retains files in a single pass
+    let mut cold = WorkspaceSession::new();
+    let cold_loaded = cold.ensure_files_loaded(r, &cfg);
+    assert!(cold_loaded.len() >= 3);
+    assert!(cold.sym_index.as_ref().unwrap().analyses.is_empty());
+    assert_eq!(cold.cached_files_len(), cold.total_files);
+}
