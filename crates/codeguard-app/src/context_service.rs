@@ -1,15 +1,86 @@
 use crate::audit_service::AuditService;
 use crate::session_cache::WorkspaceSession;
 use anyhow::Result;
-use codeguard_domain::config::{lang_from_path, CodeguardConfig, WorkspaceConfig};
-use codeguard_domain::util::normalize_rel_path;
+use codeguard_domain::config::{
+    find_workspace_for_rel_path, lang_from_path, CodeguardConfig, WorkspaceConfig,
+};
+use codeguard_domain::util::{fingerprint, normalize_rel_path};
 use codeguard_engines::ast::extract_outline;
 use codeguard_engines::naming::{matching_file_naming_rules, matching_symbol_naming_rules};
 use codeguard_engines::templates::{matching_arch_rules, matching_templates};
 use codeguard_infra::source_loader::load_single_scanned;
 use codeguard_infra::tool_config_loader::{apply_tool_policy, load_workspace_tool_policy_cached};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::path::Path;
+
+#[derive(Debug, Clone, Default)]
+pub struct ContextOptions {
+    /// Optional section filter (`templates`, `boundaries`, `naming`, `rules`, `reuse`, `golden`, `limits`).
+    /// When `None` or empty, all sections are returned.
+    pub sections: Option<Vec<String>>,
+    /// When `true`, static workspace sections already sent unchanged earlier in this `WorkspaceSession`
+    /// (`active_rules`, `golden_examples`, `complexity_limits`, `constants_policy`) are replaced by a
+    /// compact `{ "unchanged_in_session": true, ... }` marker to prevent repeated context bloat.
+    pub deduplicate: bool,
+}
+
+struct ResolvedSections {
+    templates: bool,
+    boundaries: bool,
+    naming: bool,
+    rules: bool,
+    reuse: bool,
+    golden: bool,
+    limits: bool,
+    unknown: Vec<String>,
+}
+
+impl ResolvedSections {
+    fn from_opt(sections: Option<&[String]>) -> Self {
+        let Some(list) = sections.filter(|s| !s.is_empty()) else {
+            return Self::all();
+        };
+        let mut out = Self {
+            templates: false,
+            boundaries: false,
+            naming: false,
+            rules: false,
+            reuse: false,
+            golden: false,
+            limits: false,
+            unknown: Vec::new(),
+        };
+        for raw in list {
+            let norm = raw.trim().to_lowercase();
+            match norm.as_str() {
+                "all" => return Self::all(),
+                "templates" | "template" | "blueprints" => out.templates = true,
+                "boundaries" | "architecture" | "arch" => out.boundaries = true,
+                "naming" => out.naming = true,
+                "rules" | "active_rules" => out.rules = true,
+                "reuse" | "symbols" | "constants" => out.reuse = true,
+                "golden" | "golden_examples" => out.golden = true,
+                "limits" | "policy" | "complexity" => out.limits = true,
+                "" => {}
+                _ => out.unknown.push(raw.trim().to_string()),
+            }
+        }
+        out
+    }
+
+    fn all() -> Self {
+        Self {
+            templates: true,
+            boundaries: true,
+            naming: true,
+            rules: true,
+            reuse: true,
+            golden: true,
+            limits: true,
+            unknown: Vec::new(),
+        }
+    }
+}
 
 pub struct ContextService;
 
@@ -20,56 +91,167 @@ impl ContextService {
         session: &mut WorkspaceSession,
         target_path: &str,
     ) -> Result<Value> {
+        Self::build_context_with_options(root, cfg, session, target_path, &ContextOptions::default())
+    }
+
+    pub fn build_context_with_options(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        session: &mut WorkspaceSession,
+        target_path: &str,
+        opts: &ContextOptions,
+    ) -> Result<Value> {
         let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let rel_target = normalize_rel_path(&canon_root, target_path);
-
-        let ws = cfg
-            .workspaces
-            .iter()
-            .find(|w| w.root != "." && rel_target.starts_with(&w.root))
+        let ws = find_workspace_for_rel_path(&cfg.workspaces, &rel_target)
             .or_else(|| cfg.workspaces.first());
-
+        let ws_key = ws.map(|w| w.name.as_str()).unwrap_or("default");
         let target_lang = lang_from_path(Path::new(&rel_target));
-        let relevant_rules = collect_relevant_rules(root, cfg, target_lang)?;
-        let template_guides = collect_matched_templates(root, cfg, &rel_target);
-        let arch_boundaries = collect_arch_boundaries(&rel_target, cfg);
-        let (naming_file_rules, naming_symbol_rules) =
-            collect_naming_rules(&rel_target, target_lang, cfg);
-        let golden_previews = collect_workspace_golden_previews(root, cfg, ws);
+        let want = ResolvedSections::from_opt(opts.sections.as_deref());
 
-        session.ensure_fresh(root, cfg);
-        let related_symbols = collect_related_symbols(&rel_target, ws, session);
-        let nearby_constants: Vec<Value> = match (ws, session.const_index.as_ref()) {
-            (Some(w), Some(cidx)) => cidx.nearby_constant_groups(&w.name, &rel_target, 8),
-            _ => Vec::new(),
-        };
-        let tool_policy = ws
-            .filter(|_| !cfg.inherit_tool_configs.eq_ignore_ascii_case("off"))
-            .map(|w| load_workspace_tool_policy_cached(root, w))
-            .unwrap_or_default();
-        let (eff_cfg, _) = apply_tool_policy(cfg, &tool_policy);
+        let mut obj = Map::new();
+        obj.insert("mode".into(), json!(cfg.mode));
+        obj.insert("target".into(), json!(rel_target));
+        obj.insert("workspace".into(), json!(ws));
+        if !want.unknown.is_empty() {
+            obj.insert("unknown_sections".into(), json!(want.unknown));
+        }
 
-        Ok(json!({
-            "mode": cfg.mode,
-            "inherit_tool_configs": cfg.inherit_tool_configs,
-            "inherited_tool_sources": tool_policy.sources,
-            "target": rel_target,
-            "workspace": ws,
-            "matched_templates": template_guides,
-            "architecture_boundaries": arch_boundaries,
-            "naming_rules": {
-                "file_rules": naming_file_rules,
-                "symbol_rules": naming_symbol_rules
-            },
-            "complexity_limits": eff_cfg.complexity,
-            "constants_policy": cfg.constants,
-            "indexed_constants_count": session.const_index.as_ref().map(|c| c.total_defs).unwrap_or(0),
-            "nearby_constant_classes": nearby_constants,
-            "related_reusable_symbols": related_symbols,
-            "active_rules": relevant_rules,
-            "golden_examples": golden_previews,
-            "workflow_reminder": "1) Follow matched_templates, architecture_boundaries, and naming_rules strictly (enforced automatically by PreToolUse/PostToolUse hooks). 2) Reuse related_reusable_symbols or call codeguard_find_reuse before creating new helpers/components. 3) Call codeguard_final_verify before finishing."
-        }))
+        if want.limits {
+            append_limits_section(&mut obj, root, cfg, ws, ws_key, session, opts.deduplicate);
+        }
+        if want.templates {
+            obj.insert(
+                "matched_templates".into(),
+                json!(collect_matched_templates(root, cfg, &rel_target)),
+            );
+        }
+        if want.boundaries {
+            obj.insert(
+                "architecture_boundaries".into(),
+                json!(collect_arch_boundaries(&rel_target, cfg)),
+            );
+        }
+        if want.naming {
+            let (file_rules, symbol_rules) = collect_naming_rules(&rel_target, target_lang, cfg);
+            obj.insert(
+                "naming_rules".into(),
+                json!({ "file_rules": file_rules, "symbol_rules": symbol_rules }),
+            );
+        }
+        if want.reuse {
+            append_reuse_section(&mut obj, root, cfg, &rel_target, ws, session);
+        }
+        if want.rules {
+            let rules = collect_relevant_rules(root, cfg, target_lang)?;
+            let count = rules.len();
+            obj.insert(
+                "active_rules".into(),
+                dedup_section(
+                    session,
+                    opts.deduplicate,
+                    &format!("rules:{ws_key}:{target_lang}"),
+                    json!(rules),
+                    Some(count),
+                ),
+            );
+        }
+        if want.golden {
+            let previews = collect_workspace_golden_previews(root, cfg, ws);
+            let count = previews.len();
+            obj.insert(
+                "golden_examples".into(),
+                dedup_section(
+                    session,
+                    opts.deduplicate,
+                    &format!("golden:{ws_key}"),
+                    Value::Object(previews),
+                    Some(count),
+                ),
+            );
+        }
+        obj.insert(
+            "workflow_reminder".into(),
+            json!("1) Follow matched_templates, architecture_boundaries, and naming_rules strictly (enforced automatically by PreToolUse/PostToolUse hooks). 2) Bundle 2+ follow-up reads/refs/reuse queries into ONE `codeguard_batch` call (use `include_enclosing_symbol: true` for refs). 3) Skip redundant `codeguard_check_file` when hooks are active; finish with `codeguard_final_verify`."),
+        );
+        Ok(Value::Object(obj))
+    }
+}
+
+fn append_limits_section(
+    obj: &mut Map<String, Value>,
+    root: &Path,
+    cfg: &CodeguardConfig,
+    ws: Option<&WorkspaceConfig>,
+    ws_key: &str,
+    session: &mut WorkspaceSession,
+    deduplicate: bool,
+) {
+    let tool_policy = ws
+        .filter(|_| !cfg.inherit_tool_configs.eq_ignore_ascii_case("off"))
+        .map(|w| load_workspace_tool_policy_cached(root, w))
+        .unwrap_or_default();
+    let (eff_cfg, _) = apply_tool_policy(cfg, &tool_policy);
+    obj.insert("inherit_tool_configs".into(), json!(cfg.inherit_tool_configs));
+    obj.insert("inherited_tool_sources".into(), json!(tool_policy.sources));
+    obj.insert(
+        "complexity_limits".into(),
+        dedup_section(session, deduplicate, &format!("limits:{ws_key}"), json!(eff_cfg.complexity), None),
+    );
+    obj.insert(
+        "constants_policy".into(),
+        dedup_section(session, deduplicate, &format!("const_policy:{ws_key}"), json!(cfg.constants), None),
+    );
+}
+
+fn append_reuse_section(
+    obj: &mut Map<String, Value>,
+    root: &Path,
+    cfg: &CodeguardConfig,
+    rel_target: &str,
+    ws: Option<&WorkspaceConfig>,
+    session: &mut WorkspaceSession,
+) {
+    session.ensure_fresh(root, cfg);
+    let related_symbols = collect_related_symbols(rel_target, ws, session);
+    let nearby_constants: Vec<Value> = match (ws, session.const_index.as_ref()) {
+        (Some(w), Some(cidx)) => cidx.nearby_constant_groups(&w.name, rel_target, 8),
+        _ => Vec::new(),
+    };
+    obj.insert(
+        "indexed_constants_count".into(),
+        json!(session.const_index.as_ref().map(|c| c.total_defs).unwrap_or(0)),
+    );
+    obj.insert("nearby_constant_classes".into(), json!(nearby_constants));
+    obj.insert("related_reusable_symbols".into(), json!(related_symbols));
+}
+
+fn dedup_section(
+    session: &mut WorkspaceSession,
+    enabled: bool,
+    key: &str,
+    payload: Value,
+    count: Option<usize>,
+) -> Value {
+    if !enabled {
+        return payload;
+    }
+    let serialized = payload.to_string();
+    let fp = fingerprint("ctx", key, &serialized);
+    if session.mark_context_section_sent(key, &fp) {
+        let mut marker = Map::new();
+        marker.insert("unchanged_in_session".into(), json!(true));
+        marker.insert("ref".into(), json!(key));
+        if let Some(c) = count {
+            marker.insert("count".into(), json!(c));
+        }
+        marker.insert(
+            "hint".into(),
+            json!("pass deduplicate=false to reload full section"),
+        );
+        Value::Object(marker)
+    } else {
+        payload
     }
 }
 

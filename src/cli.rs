@@ -1,17 +1,24 @@
 use crate::formatters::{
-    format_compact_llm_json, format_complexity_markdown, format_human_markdown,
-    format_outline_markdown,
+    format_compact_llm_json, format_complexity_markdown, format_context_markdown,
+    format_human_markdown, format_outline_markdown,
 };
 use crate::{hooks, mcp};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codeguard_app::audit_service::AuditService;
+use codeguard_app::batch_service::{
+    complexity_to_json, constants_to_json, outline_to_json, read_symbol_to_json,
+    references_to_json, reuse_to_json, BatchRequest, BatchResponse, BatchService,
+};
+use codeguard_app::context_service::{ContextOptions, ContextService};
 use codeguard_app::governance_service::GovernanceService;
 use codeguard_app::navigation_service::NavigationService;
-use codeguard_app::session_cache::configure_thread_pool;
+use codeguard_app::session_cache::{configure_thread_pool, WorkspaceSession};
 use codeguard_domain::models::AuditOptions;
 use codeguard_domain::util::normalize_rel_path;
 use std::collections::HashSet;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -51,7 +58,7 @@ enum Commands {
     Serve,
     /// Run a lifecycle hook (reads Cursor/Claude Code stdin JSON or --file)
     Hook {
-        /// Event: pre-edit | post-edit | stop | pre-commit
+        /// Event: pre-edit | post-edit | post-command | stop | pre-commit
         event: String,
         /// Optional target file path
         #[arg(long)]
@@ -116,6 +123,9 @@ enum Commands {
         /// Max results
         #[arg(long, default_value_t = 15)]
         limit: usize,
+        /// Output format: md | json
+        #[arg(long, default_value = "md")]
+        format: String,
     },
     /// Show AST structural outline (classes/methods/functions with line ranges) of a source file
     Outline {
@@ -124,6 +134,9 @@ enum Commands {
         /// Optional filter substring
         #[arg(long)]
         filter: Option<String>,
+        /// Output format: md | json
+        #[arg(long, default_value = "md")]
+        format: String,
     },
     /// Extract ONLY the exact AST body of a method/class/function from a source file
     Read {
@@ -131,6 +144,9 @@ enum Commands {
         file: String,
         /// Exact or partial symbol name
         symbol: String,
+        /// Output format: md | json
+        #[arg(long, default_value = "md")]
+        format: String,
     },
     /// Find 100% AST-verified callers & references (blast radius) across the repository
     Refs {
@@ -142,6 +158,38 @@ enum Commands {
         /// Max lines to display
         #[arg(long, default_value_t = 60)]
         limit: usize,
+        /// Include enclosing function/method/class name for each reference hit
+        #[arg(long)]
+        enclosing: bool,
+        /// Output format: md | json
+        #[arg(long, default_value = "md")]
+        format: String,
+    },
+    /// Get active coding rules, Template Blueprints, Architecture Boundaries, Naming Conventions, and related reusable symbols for a target path
+    Context {
+        /// Target file or directory path you plan to edit or create
+        target: String,
+        /// Optional comma-separated section filter: templates,boundaries,naming,rules,reuse,golden,limits
+        #[arg(long)]
+        sections: Option<String>,
+        /// Output format: json | md
+        #[arg(long, default_value = "json")]
+        format: String,
+    },
+    /// Execute a batch of CodeGuard queries (JSONL streaming or JSON array) over a single warm RAM session
+    Batch {
+        /// Explicitly read batch requests from stdin (default when --file is omitted)
+        #[arg(long, conflicts_with = "file")]
+        stdin: bool,
+        /// Read batch requests from a JSONL or JSON array file instead of stdin
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Stop immediately after the first failed request and exit with code 1
+        #[arg(long)]
+        fail_fast: bool,
+        /// Emit one JSON object per line even when input is a JSON array
+        #[arg(long)]
+        jsonl: bool,
     },
     /// Analyze function complexity (Cyclomatic Complexity, nesting, LOC, params) & suggest refactors
     Complexity {
@@ -193,12 +241,16 @@ fn init_runtime_threads(cmd: &Commands) {
     let uses_parallel_scan = match cmd {
         Commands::Audit { .. }
         | Commands::Baseline
+        | Commands::Batch { .. }
         | Commands::Check { .. }
+        | Commands::Context { .. }
         | Commands::Reuse { .. }
         | Commands::Refs { .. }
         | Commands::Complexity { .. }
         | Commands::Constants { .. } => true,
-        Commands::Hook { event, .. } => !matches!(event.as_str(), "pre-edit" | "post-edit"),
+        Commands::Hook { event, .. } => {
+            !matches!(event.as_str(), "pre-edit" | "post-edit" | "post-command")
+        }
         Commands::Init { .. }
         | Commands::Serve
         | Commands::SyncConfig
@@ -214,8 +266,11 @@ pub fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     init_runtime_threads(&cli.command);
     let root = resolve_root(cli.root)?;
+    dispatch_command(&root, cli.command)
+}
 
-    match cli.command {
+fn dispatch_command(root: &Path, command: Commands) -> Result<ExitCode> {
+    match command {
         Commands::Init {
             with_git_hook,
             antigravity,
@@ -224,16 +279,16 @@ pub fn run() -> Result<ExitCode> {
         } => {
             println!(
                 "{}",
-                GovernanceService::init(&root, with_git_hook, antigravity, &presets, absolute_paths)?
+                GovernanceService::init(root, with_git_hook, antigravity, &presets, absolute_paths)?
             );
             Ok(ExitCode::SUCCESS)
         }
         Commands::Serve => {
-            mcp::serve_stdio(&root)?;
+            mcp::serve_stdio(root)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Hook { event, file, deep } => {
-            let code = hooks::handle_hook(&root, &event, file.as_deref(), deep)?;
+            let code = hooks::handle_hook(root, &event, file.as_deref(), deep)?;
             Ok(ExitCode::from(code as u8))
         }
         Commands::Audit {
@@ -253,12 +308,11 @@ pub fn run() -> Result<ExitCode> {
                 strict_baseline,
                 ..Default::default()
             };
-            cmd_audit(&root, opts, &format, max_items)
+            cmd_audit(root, opts, &format, max_items)
         }
-        Commands::Baseline => cmd_baseline(&root),
+        Commands::Baseline => cmd_baseline(root),
         Commands::SyncConfig => {
-            let msg = GovernanceService::sync_tool_configs(&root)?;
-            println!("{msg}");
+            println!("{}", GovernanceService::sync_tool_configs(root)?);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Check {
@@ -266,45 +320,62 @@ pub fn run() -> Result<ExitCode> {
             staged,
             deep,
             format,
-        } => cmd_check(&root, file.as_deref(), staged, deep, &format),
+        } => cmd_check(root, file.as_deref(), staged, deep, &format),
+        other => dispatch_query_command(root, other),
+    }
+}
+
+fn dispatch_query_command(root: &Path, command: Commands) -> Result<ExitCode> {
+    match command {
         Commands::Reuse {
             query,
             kind,
             workspace,
             limit,
-        } => cmd_reuse(&root, &query, kind.as_deref(), workspace.as_deref(), limit),
-        Commands::Outline { file, filter } => {
-            let cfg = GovernanceService::load_config(&root)?;
-            let res = NavigationService::outline(&root, &cfg, &file, filter.as_deref())?;
-            print!("{}", format_outline_markdown(&res));
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Read { file, symbol } => cmd_read(&root, &file, &symbol),
+            format,
+        } => cmd_reuse(root, &query, kind.as_deref(), workspace.as_deref(), limit, &format),
+        Commands::Outline {
+            file,
+            filter,
+            format,
+        } => cmd_outline(root, &file, filter.as_deref(), &format),
+        Commands::Read {
+            file,
+            symbol,
+            format,
+        } => cmd_read(root, &file, &symbol, &format),
         Commands::Refs {
             symbol,
             workspace,
             limit,
-        } => cmd_refs(&root, &symbol, workspace.as_deref(), limit),
+            enclosing,
+            format,
+        } => cmd_refs(root, &symbol, workspace.as_deref(), limit, enclosing, &format),
+        Commands::Context {
+            target,
+            sections,
+            format,
+        } => cmd_context(root, &target, sections.as_deref(), &format),
+        Commands::Batch {
+            stdin: _,
+            file,
+            fail_fast,
+            jsonl,
+        } => cmd_batch(root, file.as_deref(), fail_fast, jsonl),
         Commands::Complexity {
             path,
             workspace,
             top,
             min_cc,
             format,
-        } => cmd_complexity(
-            &root,
-            path.as_deref(),
-            workspace.as_deref(),
-            top,
-            min_cc,
-            &format,
-        ),
+        } => cmd_complexity(root, path.as_deref(), workspace.as_deref(), top, min_cc, &format),
         Commands::Constants {
             path,
             workspace,
             top,
             format,
-        } => cmd_constants(&root, path.as_deref(), workspace.as_deref(), top, &format),
+        } => cmd_constants(root, path.as_deref(), workspace.as_deref(), top, &format),
+        _ => unreachable!("non-query commands handled by dispatch_command"),
     }
 }
 
@@ -384,9 +455,14 @@ fn cmd_reuse(
     kind: Option<&str>,
     workspace: Option<&str>,
     limit: usize,
+    format: &str,
 ) -> Result<ExitCode> {
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::search_reuse(root, &cfg, None, query, kind, workspace, limit);
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&reuse_to_json(query, &res, false))?);
+        return Ok(ExitCode::SUCCESS);
+    }
     println!(
         "Found {} reusable symbols (indexed {} total across {} files):\n",
         res.matches.len(),
@@ -402,11 +478,26 @@ fn cmd_reuse(
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_read(root: &Path, file: &str, symbol: &str) -> Result<ExitCode> {
+fn cmd_outline(root: &Path, file: &str, filter: Option<&str>, format: &str) -> Result<ExitCode> {
+    let cfg = GovernanceService::load_config(root)?;
+    let res = NavigationService::outline(root, &cfg, file, filter)?;
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&outline_to_json(&res))?);
+    } else {
+        print!("{}", format_outline_markdown(&res));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_read(root: &Path, file: &str, symbol: &str, format: &str) -> Result<ExitCode> {
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::read_symbol(root, &cfg, file, symbol)?;
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&read_symbol_to_json(symbol, &res))?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if res.slices.is_empty() {
-        println!("Symbol `{}` not found in `{}`.", symbol, res.file);
+        println!("Symbol `{symbol}` not found in `{}`.", res.file);
     } else {
         for (entry, code) in res.slices {
             println!(
@@ -423,14 +514,168 @@ fn cmd_refs(
     symbol: &str,
     workspace: Option<&str>,
     limit: usize,
+    enclosing: bool,
+    format: &str,
 ) -> Result<ExitCode> {
     let cfg = GovernanceService::load_config(root)?;
-    let hits = NavigationService::find_references(root, &cfg, None, symbol, workspace)?;
-    println!("Found {} AST references for `{}`:\n", hits.len(), symbol);
+    let hits = NavigationService::find_references_with_options(
+        root,
+        &cfg,
+        None,
+        symbol,
+        workspace,
+        enclosing,
+    )?;
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&references_to_json(symbol, &hits, limit))?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("Found {} AST references for `{symbol}`:\n", hits.len());
     for h in hits.iter().take(limit) {
-        println!("- `{}:{}` — `{}`", h.file, h.line, h.code);
+        let encl = h
+            .enclosing_symbol
+            .as_deref()
+            .map(|s| format!(" (in `{s}`)"))
+            .unwrap_or_default();
+        println!("- `{}:{}`{encl} — `{}`", h.file, h.line, h.code);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_context(
+    root: &Path,
+    target: &str,
+    sections: Option<&str>,
+    format: &str,
+) -> Result<ExitCode> {
+    let cfg = GovernanceService::load_config(root)?;
+    let mut session = WorkspaceSession::new();
+    let parsed_sections = sections
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let opts = ContextOptions {
+        sections: parsed_sections,
+        deduplicate: false,
+    };
+    let ctx = ContextService::build_context_with_options(root, &cfg, &mut session, target, &opts)?;
+    if format == "md" {
+        print!("{}", format_context_markdown(&ctx));
+    } else {
+        println!("{}", serde_json::to_string_pretty(&ctx)?);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_batch(root: &Path, file: Option<&Path>, fail_fast: bool, jsonl: bool) -> Result<ExitCode> {
+    let cfg = GovernanceService::load_config(root)?;
+    let mut session = WorkspaceSession::new();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+
+    match file {
+        Some(path) => {
+            let f = File::open(path)
+                .with_context(|| format!("Failed to open batch input file `{}`", path.display()))?;
+            let reader = BufReader::new(f);
+            run_batch_reader(root, &cfg, &mut session, reader, &mut out, fail_fast, jsonl)
+        }
+        None => {
+            let stdin = io::stdin();
+            let reader = BufReader::new(stdin.lock());
+            run_batch_reader(root, &cfg, &mut session, reader, &mut out, fail_fast, jsonl)
+        }
+    }
+}
+
+fn run_batch_reader<R: BufRead, W: Write>(
+    root: &Path,
+    cfg: &codeguard_domain::config::CodeguardConfig,
+    session: &mut WorkspaceSession,
+    mut reader: R,
+    out: &mut W,
+    fail_fast: bool,
+    force_jsonl: bool,
+) -> Result<ExitCode> {
+    // Peek lines until the first non-empty line so JSONL streaming flushes line-by-line
+    // without blocking on EOF, while JSON array inputs (`[...]`) are auto-detected cleanly.
+    let mut first_line = String::new();
+    loop {
+        first_line.clear();
+        let n = reader.read_line(&mut first_line)?;
+        if n == 0 {
+            return Ok(ExitCode::SUCCESS);
+        }
+        if !first_line.trim().is_empty() {
+            break;
+        }
+    }
+
+    if first_line.trim_start().starts_with('[') {
+        let mut full = first_line;
+        reader.read_to_string(&mut full)?;
+        let reqs: Vec<BatchRequest> =
+            serde_json::from_str(&full).context("Invalid JSON array for batch input")?;
+        let responses = BatchService::execute_many(root, cfg, session, reqs, fail_fast);
+        let any_failed = responses.iter().any(|r| !r.ok);
+        if force_jsonl {
+            for resp in &responses {
+                writeln!(out, "{}", serde_json::to_string(resp)?)?;
+            }
+        } else {
+            writeln!(out, "{}", serde_json::to_string_pretty(&responses)?)?;
+        }
+        out.flush()?;
+        return Ok(if fail_fast && any_failed {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        });
+    }
+
+    // JSONL streaming mode: execute and flush each line immediately.
+    let mut current = first_line;
+    let mut had_failure = false;
+    loop {
+        session.evict_idle_files();
+        let trimmed = current.trim();
+        if !trimmed.is_empty() {
+            let resp = match serde_json::from_str::<BatchRequest>(trimmed) {
+                Ok(req) => BatchService::execute_one(root, cfg, session, req),
+                Err(e) => BatchResponse {
+                    id: None,
+                    ok: false,
+                    op: String::new(),
+                    duration_ms: 0,
+                    result: None,
+                    error: Some(format!("Invalid JSON request: {e}")),
+                },
+            };
+            let failed = !resp.ok;
+            writeln!(out, "{}", serde_json::to_string(&resp)?)?;
+            out.flush()?;
+            if failed {
+                had_failure = true;
+                if fail_fast {
+                    break;
+                }
+            }
+        }
+        current.clear();
+        if reader.read_line(&mut current)? == 0 {
+            break;
+        }
+    }
+
+    Ok(if fail_fast && had_failure {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn cmd_complexity(
@@ -444,17 +689,7 @@ fn cmd_complexity(
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::analyze_complexity(root, &cfg, None, path, workspace, min_cc);
     if format == "json" {
-        let shown: Vec<_> = res.functions.into_iter().take(top).collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "duration_ms": res.duration_ms,
-                "total_functions": res.total_functions,
-                "critical": res.critical,
-                "high": res.high,
-                "top_complex": shown
-            }))?
-        );
+        println!("{}", serde_json::to_string_pretty(&complexity_to_json(&res, top))?);
     } else {
         print!("{}", format_complexity_markdown(&res, top));
     }
@@ -471,18 +706,7 @@ fn cmd_constants(
     let cfg = GovernanceService::load_config(root)?;
     let res = AuditService::audit_constants(root, &cfg, path, workspace);
     if format == "json" {
-        let shown: Vec<_> = res.issues.into_iter().take(top).collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "duration_ms": res.duration_ms,
-                "indexed_constants": res.indexed_constants,
-                "total_issues": res.known_count + res.magic_count,
-                "known_constant_literals": res.known_count,
-                "magic_domain_literals": res.magic_count,
-                "issues": shown
-            }))?
-        );
+        println!("{}", serde_json::to_string_pretty(&constants_to_json(&res, top))?);
     } else {
         println!(
             "# CodeGuard Constants & Magic Literals ({} ms | indexed {} constants | known: {}, magic: {})\n",

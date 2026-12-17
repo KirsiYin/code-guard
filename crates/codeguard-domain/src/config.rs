@@ -574,3 +574,56 @@ pub fn is_test_path(rel: &str) -> bool {
         || low.ends_with("_test.go")
         || low.ends_with("_test.rs")
 }
+
+fn normalized_workspace_root(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_start_matches("./").trim_end_matches('/');
+    if trimmed == "." { "" } else { trimmed }
+}
+
+/// Match a repository-relative path to the most specific configured workspace.
+/// Prefers longest matching non-root workspace (`root != "."`), falling back to a root `"."` workspace.
+pub fn find_workspace_for_rel_path<'a>(
+    workspaces: &'a [WorkspaceConfig],
+    rel: &str,
+) -> Option<&'a WorkspaceConfig> {
+    let clean_rel = rel.trim_start_matches("./");
+    let specific = workspaces
+        .iter()
+        .filter_map(|w| {
+            let root = normalized_workspace_root(&w.root);
+            if root.is_empty() {
+                return None;
+            }
+            if clean_rel == root
+                || clean_rel
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                Some((root.len(), w))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, w)| w);
+
+    specific.or_else(|| {
+        workspaces
+            .iter()
+            .find(|w| normalized_workspace_root(&w.root).is_empty())
+    })
+}
+
+/// Strip a workspace's normalized root prefix from a repo-relative path.
+pub fn workspace_relative_path<'a>(ws: &WorkspaceConfig, rel: &'a str) -> &'a str {
+    let clean_rel = rel.trim_start_matches("./");
+    let root = normalized_workspace_root(&ws.root);
+    if root.is_empty() {
+        clean_rel
+    } else {
+        clean_rel
+            .strip_prefix(root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(clean_rel)
+    }
+}

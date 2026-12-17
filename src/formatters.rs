@@ -1,5 +1,7 @@
+use codeguard_app::batch_service::audit_report_compact_value;
 use codeguard_app::navigation_service::{ComplexityReportResult, OutlineResult};
 use codeguard_domain::models::{AuditReport, Category, Issue, ReferenceHit, Severity};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn append_workspace_table(out: &mut String, report: &AuditReport) {
@@ -101,36 +103,75 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
 }
 
 pub fn format_compact_llm_json(report: &AuditReport, max_issues: usize) -> String {
-    let blocking: Vec<&Issue> = report
-        .issues
-        .iter()
-        .filter(|i| !i.in_baseline || report.mode == "strict")
-        .take(max_issues)
-        .collect();
+    let payload = audit_report_compact_value(report, max_issues);
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+}
 
-    let payload = serde_json::json!({
-        "passed": report.passed,
-        "mode": report.mode,
-        "duration_ms": report.duration_ms,
-        "files_scanned": report.total_files,
-        "total_issues": report.total_issues,
-        "new_issues": report.new_issues,
-        "baseline_issues": report.baseline_issues,
-        "stale_baseline_count": report.stale_baseline_count,
-        "top_rules": report.top_rules.iter().take(8).collect::<Vec<_>>(),
-        "actionable_issues": blocking.iter().map(|i| serde_json::json!({
-            "rule": i.rule_id,
-            "category": i.category,
-            "severity": i.severity,
-            "file": i.file,
-            "line": i.line,
-            "message": i.message,
-            "snippet": i.snippet,
-            "reuse_hint": i.reuse_hint,
-        })).collect::<Vec<_>>(),
+pub fn format_context_markdown(ctx: &Value) -> String {
+    let target = ctx.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    let mode = ctx.get("mode").and_then(|v| v.as_str()).unwrap_or("ratchet");
+    let ws_name = ctx
+        .pointer("/workspace/name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+    let ws_stack = ctx
+        .pointer("/workspace/stack")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+
+    let mut md = format!("# CodeGuard Context: `{target}`\n\n");
+    md.push_str(&format!(
+        "- **Workspace:** `{ws_name}` (`{ws_stack}`) | **Mode:** `{mode}`\n"
+    ));
+
+    append_ctx_list(&mut md, ctx, "matched_templates", "Matched Templates", usize::MAX, |t| {
+        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
+        format!("- **{name}**: {desc}\n")
+    });
+    append_ctx_list(&mut md, ctx, "architecture_boundaries", "Architecture Boundaries", usize::MAX, |b| {
+        let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let msg = b.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        format!("- `{id}`: {msg}\n")
+    });
+    append_ctx_list(&mut md, ctx, "related_reusable_symbols", "Related Reusable Symbols", usize::MAX, |s| {
+        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let file = s.get("file").and_then(|v| v.as_str()).unwrap_or("");
+        let line = s.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+        format!("- `{name}` ({kind}) — `{file}:{line}`\n")
+    });
+    append_ctx_list(&mut md, ctx, "active_rules", "Active Rules", 15, |r| {
+        let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let sev = r.get("severity").and_then(|v| v.as_str()).unwrap_or("");
+        let msg = r.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        format!("- [{sev}] `{id}`: {msg}\n")
     });
 
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+    md
+}
+
+fn append_ctx_list<F: Fn(&Value) -> String>(
+    md: &mut String,
+    ctx: &Value,
+    key: &str,
+    heading: &str,
+    limit: usize,
+    render: F,
+) {
+    let Some(items) = ctx.get(key).and_then(|v| v.as_array()) else {
+        return;
+    };
+    if items.is_empty() {
+        return;
+    }
+    md.push_str(&format!("\n## {heading} ({})\n", items.len()));
+    for item in items.iter().take(limit) {
+        md.push_str(&render(item));
+    }
+    if items.len() > limit {
+        md.push_str(&format!("- *... and {} more item(s)*\n", items.len() - limit));
+    }
 }
 
 pub fn format_outline_markdown(res: &OutlineResult) -> String {
@@ -152,12 +193,13 @@ pub fn format_outline_markdown(res: &OutlineResult) -> String {
 }
 
 pub fn format_references_markdown(sym: &str, hits: &[ReferenceHit], limit: usize) -> String {
-    let mut by_file: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, Vec<(usize, String, Option<String>)>> = BTreeMap::new();
     for h in hits {
-        by_file
-            .entry(h.file.clone())
-            .or_default()
-            .push((h.line, h.code.clone()));
+        by_file.entry(h.file.clone()).or_default().push((
+            h.line,
+            h.code.clone(),
+            h.enclosing_symbol.clone(),
+        ));
     }
 
     let mut md = format!(
@@ -172,11 +214,15 @@ pub fn format_references_markdown(sym: &str, hits: &[ReferenceHit], limit: usize
             break;
         }
         md.push_str(&format!("### `{}` ({} hits)\n", file, lines.len()));
-        for (ln, code) in lines {
+        for (ln, code, enclosing) in lines {
             if shown >= limit {
                 break;
             }
-            md.push_str(&format!("- `L{}`: `{}`\n", ln, code.replace('`', "'")));
+            let encl = enclosing
+                .as_deref()
+                .map(|s| format!(" (in `{s}`)"))
+                .unwrap_or_default();
+            md.push_str(&format!("- `L{ln}`{encl}: `{}`\n", code.replace('`', "'")));
             shown += 1;
         }
     }

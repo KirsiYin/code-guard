@@ -5,7 +5,8 @@ use codeguard_domain::models::{
     FunctionComplexity, OutlineEntry, ReferenceHit, ScannedFile, SymbolInfo,
 };
 use codeguard_engines::ast::{
-    analyze_file_complexity, extract_outline, find_ast_references_in_file, read_symbol_slice,
+    analyze_file_complexity, extract_outline, find_ast_references_in_file_with_options,
+    read_symbol_slice,
 };
 use codeguard_engines::reuse::SymbolIndex;
 use codeguard_infra::source_loader::{collect_all_files, load_single_scanned};
@@ -92,6 +93,17 @@ impl NavigationService {
         symbol: &str,
         workspace: Option<&str>,
     ) -> Result<Vec<ReferenceHit>> {
+        Self::find_references_with_options(root, cfg, session, symbol, workspace, false)
+    }
+
+    pub fn find_references_with_options(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        session: Option<&mut WorkspaceSession>,
+        symbol: &str,
+        workspace: Option<&str>,
+        include_enclosing_symbol: bool,
+    ) -> Result<Vec<ReferenceHit>> {
         let sym = symbol.trim();
         if sym.is_empty() {
             anyhow::bail!("symbol_name is required");
@@ -112,7 +124,9 @@ impl NavigationService {
                 Some(w) if !w.is_empty() && w != "all" => f.workspace.eq_ignore_ascii_case(w),
                 _ => true,
             })
-            .flat_map(|f| find_ast_references_in_file(f, sym))
+            .flat_map(|f| {
+                find_ast_references_in_file_with_options(f, sym, include_enclosing_symbol)
+            })
             .collect();
 
         Ok(hits)

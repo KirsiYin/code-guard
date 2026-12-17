@@ -1,10 +1,13 @@
-use crate::session_cache::WorkspaceSession;
+use crate::session_cache::{configure_thread_pool, WorkspaceSession};
 use anyhow::Result;
-use codeguard_domain::config::{is_source_file, is_test_path, lang_from_path, CodeguardConfig};
+use codeguard_domain::config::{
+    find_workspace_for_rel_path, is_source_file, is_test_path, lang_from_path,
+    workspace_relative_path, CodeguardConfig,
+};
 use codeguard_domain::models::{
     AuditOptions, AuditReport, Issue, ScannedFile, Severity, WorkspaceStats,
 };
-use codeguard_domain::util::{build_globset, normalize_rel_path};
+use codeguard_domain::util::{build_globset, is_excluded_build_path, normalize_rel_path, GlobSet};
 use codeguard_engines::ast::check_dir_fanout;
 use codeguard_engines::constants::{check_file_constants, ConstantIndex};
 use codeguard_engines::deadcode::detect_deadcode;
@@ -40,6 +43,13 @@ pub struct SingleFileCheckResult {
     pub passed: bool,
     pub mode: String,
     pub issues: Vec<Issue>,
+}
+
+pub struct ChangedFastCheckResult {
+    pub checked_files: usize,
+    pub failed_files: Vec<String>,
+    pub actionable_issues: Vec<Issue>,
+    pub has_blocking: bool,
 }
 
 pub enum PreEditVerdict {
@@ -138,6 +148,38 @@ impl AuditService {
             duplicates,
             top_rules,
         })
+    }
+
+    pub fn final_verify(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        scope: &str,
+        deep: bool,
+    ) -> Result<AuditReport> {
+        if scope == "changed" {
+            match Self::check_changed(root, cfg, false, deep)? {
+                Some(r) => Ok(r),
+                None => Self::audit_repo(
+                    root,
+                    cfg,
+                    &AuditOptions {
+                        include_deep: deep,
+                        ..Default::default()
+                    },
+                ),
+            }
+        } else {
+            let ws_filter = if scope != "all" { Some(scope) } else { None };
+            Self::audit_repo(
+                root,
+                cfg,
+                &AuditOptions {
+                    workspace_filter: ws_filter,
+                    include_deep: deep,
+                    ..Default::default()
+                },
+            )
+        }
     }
 
     pub fn check_changed(
@@ -256,6 +298,85 @@ impl AuditService {
         })
     }
 
+    /// Fast batch single-file check over all dirty git source files (used by `post-command` hook
+    /// after shell scripts or bulk refactors). Filters `ws.ignore_paths`, build dirs, 512 KB cap,
+    /// and optional `max_age_secs` BEFORE truncating and BEFORE reading/parsing AST.
+    pub fn check_changed_fast(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        max_files: usize,
+    ) -> Result<ChangedFastCheckResult> {
+        Self::check_changed_fast_with_age(root, cfg, max_files, None)
+    }
+
+    pub fn check_changed_fast_with_age(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        max_files: usize,
+        max_age_secs: Option<u64>,
+    ) -> Result<ChangedFastCheckResult> {
+        let dirty: Vec<String> = git_changed_files(root, false)
+            .into_iter()
+            .filter(|rel| is_source_file(Path::new(rel)) && !is_excluded_build_path(rel))
+            .collect();
+        if dirty.is_empty() {
+            return Ok(empty_changed_fast());
+        }
+
+        let ws_effective = build_workspace_fast_policies(root, cfg);
+        let candidates =
+            select_dirty_candidates(root, cfg, &dirty, &ws_effective, max_files, max_age_secs);
+        if candidates.is_empty() {
+            return Ok(empty_changed_fast());
+        }
+
+        let rules = Self::load_compiled_rules(root, cfg)?;
+        let baseline = load_baseline(&root.join(&cfg.baseline));
+
+        let load_candidate = |(rel, ws_name): &(String, String)| -> Option<ScannedFile> {
+            let abs = root.join(rel);
+            let content = std::fs::read_to_string(&abs).ok()?;
+            Some(ScannedFile {
+                workspace: ws_name.clone(),
+                rel_path: rel.clone(),
+                lang: lang_from_path(&abs),
+                content,
+            })
+        };
+
+        let analyze_scanned = |scanned: &ScannedFile| -> (String, Vec<Issue>) {
+            let (eff_cfg, disabled) = ws_effective
+                .get(scanned.workspace.as_str())
+                .map(|(e, d, _)| (e, Some(d)))
+                .unwrap_or((cfg, None));
+            let mut issues = analyze_single_file(scanned, eff_cfg, &rules, None, true);
+            if let Some(dis) = disabled
+                && !dis.is_empty()
+            {
+                issues.retain(|i| !dis.contains(&i.rule_id));
+            }
+            let _ = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
+            (scanned.rel_path.clone(), issues)
+        };
+
+        // Keep 1-file post-command 100% single-threaded (0 Rayon worker threads);
+        // only initialize the capped Rayon pool and use `.par_iter()` for 2+ files.
+        let per_file: Vec<(String, Vec<Issue>)> = if candidates.len() == 1 {
+            candidates
+                .iter()
+                .filter_map(load_candidate)
+                .map(|s| analyze_scanned(&s))
+                .collect()
+        } else {
+            configure_thread_pool(None);
+            let scanned_files: Vec<ScannedFile> =
+                candidates.par_iter().filter_map(load_candidate).collect();
+            scanned_files.par_iter().map(analyze_scanned).collect()
+        };
+
+        Ok(summarize_changed_fast(per_file, &cfg.mode))
+    }
+
     /// Unified Pre-Edit Guard (protected paths, anti-bypass, anti-test-gaming, pre-write blueprint/arch/naming).
     pub fn validate_pre_edit(
         root: &Path,
@@ -280,12 +401,41 @@ impl AuditService {
         path_filter: Option<&str>,
         workspace_filter: Option<&str>,
     ) -> ConstantsAuditResult {
+        Self::audit_constants_with_session(root, cfg, None, path_filter, workspace_filter)
+    }
+
+    pub fn audit_constants_with_session(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        session: Option<&mut WorkspaceSession>,
+        path_filter: Option<&str>,
+        workspace_filter: Option<&str>,
+    ) -> ConstantsAuditResult {
         let start = Instant::now();
         let mut const_cfg = cfg.constants.clone();
         const_cfg.enabled = true;
 
-        let all_files = collect_all_files(root, cfg);
-        let idx = ConstantIndex::build(&all_files, &const_cfg);
+        let owned_files: Vec<ScannedFile>;
+        let owned_idx: ConstantIndex;
+        let (all_files, idx): (&[ScannedFile], &ConstantIndex) = match session {
+            Some(sess) => {
+                let _ = sess.ensure_files_loaded(root, cfg);
+                let files_ref = sess.cached_files();
+                if cfg.constants.enabled
+                    && let Some(cached_idx) = sess.const_index.as_ref()
+                {
+                    (files_ref, cached_idx)
+                } else {
+                    owned_idx = ConstantIndex::build(files_ref, &const_cfg);
+                    (files_ref, &owned_idx)
+                }
+            }
+            None => {
+                owned_files = collect_all_files(root, cfg);
+                owned_idx = ConstantIndex::build(&owned_files, &const_cfg);
+                (&owned_files, &owned_idx)
+            }
+        };
 
         let target_files: Vec<_> = all_files
             .iter()
@@ -296,7 +446,7 @@ impl AuditService {
 
         let mut issues: Vec<_> = target_files
             .par_iter()
-            .flat_map(|f| check_file_constants(f, &idx, &const_cfg))
+            .flat_map(|f| check_file_constants(f, idx, &const_cfg))
             .collect();
         issues.sort_by(|a, b| {
             a.rule_id
@@ -322,6 +472,125 @@ impl AuditService {
             issues,
         }
     }
+}
+
+type WsFastPolicy = (CodeguardConfig, HashSet<String>, Option<GlobSet>);
+
+fn build_workspace_fast_policies<'a>(
+    root: &Path,
+    cfg: &'a CodeguardConfig,
+) -> HashMap<&'a str, WsFastPolicy> {
+    let tool_policies = load_all_workspace_tool_policies(root, cfg);
+    cfg.workspaces
+        .iter()
+        .map(|w| {
+            let pol = tool_policies.get(&w.name).cloned().unwrap_or_default();
+            let (eff, disabled) = apply_tool_policy(cfg, &pol);
+            let mut ignores = w.ignore_paths.clone();
+            ignores.extend(pol.ignore_paths);
+            (
+                w.name.as_str(),
+                (eff, disabled.into_iter().collect(), build_globset(&ignores)),
+            )
+        })
+        .collect()
+}
+
+fn summarize_changed_fast(per_file: Vec<(String, Vec<Issue>)>, mode: &str) -> ChangedFastCheckResult {
+    let checked_files = per_file.len();
+    let mut failed_files = Vec::new();
+    let mut actionable_issues = Vec::new();
+
+    for (file, issues) in per_file {
+        let mut file_has_actionable = false;
+        for issue in issues {
+            if !issue.in_baseline || mode == "strict" {
+                file_has_actionable = true;
+                actionable_issues.push(issue);
+            }
+        }
+        if file_has_actionable {
+            failed_files.push(file);
+        }
+    }
+
+    failed_files.sort();
+    actionable_issues.sort_by(|a, b| {
+        a.file
+            .cmp(&b.file)
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
+    });
+
+    let has_blocking = actionable_issues.iter().any(|i| {
+        i.severity == Severity::Error || i.category == codeguard_domain::models::Category::Bypass
+    });
+
+    ChangedFastCheckResult {
+        checked_files,
+        failed_files,
+        actionable_issues,
+        has_blocking,
+    }
+}
+
+fn empty_changed_fast() -> ChangedFastCheckResult {
+    ChangedFastCheckResult {
+        checked_files: 0,
+        failed_files: Vec::new(),
+        actionable_issues: Vec::new(),
+        has_blocking: false,
+    }
+}
+
+/// Filter dirty files by existence, 512 KB cap, workspace `ignore_paths`, and optional `max_age_secs`,
+/// then sort newest-first by `mtime` before applying `max_files` truncation.
+fn select_dirty_candidates(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    dirty: &[String],
+    ws_effective: &HashMap<&str, WsFastPolicy>,
+    max_files: usize,
+    max_age_secs: Option<u64>,
+) -> Vec<(String, String)> {
+    const MAX_FILE_BYTES: u64 = 512 * 1024;
+    let mut items: Vec<(u128, String, String)> = dirty
+        .iter()
+        .filter_map(|rel| {
+            let abs = root.join(rel);
+            let meta = std::fs::metadata(&abs).ok()?;
+            if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+                return None;
+            }
+            let mtime = meta.modified().ok()?;
+            if let Some(limit_secs) = max_age_secs
+                && let Ok(age) = mtime.elapsed()
+                && age.as_secs() > limit_secs
+            {
+                return None;
+            }
+            let ws = find_workspace_for_rel_path(&cfg.workspaces, rel)?;
+            let rel_ws = workspace_relative_path(ws, rel);
+            if let Some((_, _, Some(ig))) = ws_effective.get(ws.name.as_str())
+                && (ig.is_match(rel_ws) || ig.is_match(rel))
+            {
+                return None;
+            }
+            let mtime_nanos = mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            Some((mtime_nanos, rel.clone(), ws.name.clone()))
+        })
+        .collect();
+
+    // Newest modified files first so truncation never drops freshly edited files behind older debt.
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    items.truncate(max_files.max(1));
+    items
+        .into_iter()
+        .map(|(_, rel, ws)| (rel, ws))
+        .collect()
 }
 
 fn compute_stale_baseline_count(
@@ -436,9 +705,7 @@ fn load_target_single_file(
     }
 
     let rel = normalize_rel_path(root, fp);
-    let Some(ws) = cfg.workspaces.iter().find(|w| {
-        w.root == "." || rel.starts_with(&format!("{}/", w.root.trim_end_matches('/')))
-    }) else {
+    let Some(ws) = find_workspace_for_rel_path(&cfg.workspaces, &rel) else {
         return Ok(None);
     };
 

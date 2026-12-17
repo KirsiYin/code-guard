@@ -39,8 +39,8 @@ bash install.sh --install-rust
 # Cài bản mới nhất trên nhánh main:
 cargo install --git https://github.com/KirsiYin/code-guard.git --force
 
-# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.13.2):
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.13.2 --force
+# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.14.0):
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.0 --force
 ```
 
 **Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
@@ -378,7 +378,7 @@ Sau khi chỉnh xong các mục trên, chạy lại `codeguard baseline` 1 lần
 
 | Công cụ | Cách kích hoạt |
 |---|---|
-| **Antigravity** | Chỉ cần chạy `codeguard init --antigravity` → mở session mới (hoặc reload plugin `codeguard` trong Plugins Manager). Tự chạy cả **10 MCP tools + 3 Hooks (`PreToolUse`, `PostToolUse`, `Stop`) + Rule**. *(Nếu GUI IDE không nhận `PATH` tới `~/.cargo/bin`, chạy thêm cờ `--absolute-paths` và đừng commit file sinh ra chứa đường dẫn local.)* |
+| **Antigravity** | Chỉ cần chạy `codeguard init --antigravity` → mở session mới (hoặc reload plugin `codeguard` trong Plugins Manager). Tự chạy cả **11 MCP tools (gồm `codeguard_batch`) + Hooks (`PreToolUse`, `PostToolUse` cho `edit_file\|write_file` & `run_command`, `Stop`) + Rule**. *(Nếu GUI IDE không nhận `PATH` tới `~/.cargo/bin`, chạy thêm cờ `--absolute-paths` và đừng commit file sinh ra chứa đường dẫn local.)* |
 | **Cursor** | Copy `.codeguard/adapters/mcp.json` → `.cursor/mcp.json` và `.codeguard/adapters/cursor-hooks.json` → `.cursor/hooks.json`. |
 | **Claude Code** | Copy `.codeguard/adapters/mcp.json` → `.mcp.json` và merge `.codeguard/adapters/claude-hooks.json` → `.claude/settings.json`. |
 | **VS Code / Windsurf / Codex CLI** | Thêm block `mcpServers.codeguard` từ `.codeguard/adapters/mcp.json` vào cấu hình MCP của IDE/CLI. |
@@ -398,9 +398,15 @@ codeguard audit --category deadcode --path app/frontend
 codeguard audit --category hardcode --path app/backend
 codeguard audit --category duplicate
 
-# 3. Tra cứu hàm/component có sẵn để ép tái sử dụng:
-codeguard reuse Button
+# 3. Tra cứu hàm/component, AST references (kèm hàm chứa), context & batch (mọi lệnh hỗ trợ --format json):
+codeguard reuse Button --format json
 codeguard reuse Permission --workspace backend
+codeguard refs checkOrder --enclosing --format json
+codeguard context src/views/OrdersView.vue --sections templates,boundaries,reuse
+codeguard batch --stdin <<'EOF'
+{"id":1,"op":"outline","args":{"file_path":"src/services/orderService.ts"}}
+{"id":2,"op":"references","args":{"symbol_name":"checkOrder","include_enclosing_symbol":true}}
+EOF
 
 # 4. Khi dọn xong 1 mẻ nợ cũ, hạ mốc Baseline xuống (Ratchet 1 chiều):
 codeguard baseline

@@ -50,22 +50,31 @@ codeguard baseline
 codeguard check
 codeguard check --deep   # runs external linters / compilers in extra_checks
 
-# 6. Search reusable symbols before writing new code
-codeguard reuse Permission
+# 6. Search reusable symbols before writing new code (all CLI commands support --format json)
+codeguard reuse Permission --format json
+codeguard refs checkOrder --enclosing --format json
+codeguard context src/views/OrdersView.vue --sections templates,boundaries,reuse
+
+# 7. Scriptable persistent-session batch mode (JSONL streaming or JSON array, <5ms cached RAM queries)
+codeguard batch --stdin <<'EOF'
+{"id":1,"op":"outline","args":{"file_path":"src/services/orderService.ts"}}
+{"id":2,"op":"references","args":{"symbol_name":"checkOrder","include_enclosing_symbol":true}}
+EOF
 ```
 
-## MCP Tools Exposed (`codeguard serve` — 10 Tools, Zero-RAG)
+## MCP Tools Exposed (`codeguard serve` — 11 Tools, Zero-RAG)
 
 1. `codeguard_outline(file_path, filter?)` — AST skeleton view (`[Lstart-Lend]`) for large files (saves ~90–97% tokens).
 2. `codeguard_read_symbol(file_path, symbol_name)` — surgical Tree-sitter AST slice of a single method/class/function.
-3. `codeguard_references(symbol_name, workspace?, limit?)` — 100% AST-verified callers & blast radius (excludes comments/strings).
-4. `codeguard_context(target_path)` — returns workspace rules, matched Template Blueprints (checklist + AST outline & preview of `golden_file`), Architecture Boundaries, Naming Conventions, and related reusable symbols.
-5. `codeguard_find_reuse(query, kind?, workspace?, limit?)` — searches RAM-cached AST symbol registry (`<5ms` cached).
-6. `codeguard_check_file(file_path, include_baseline?)` — ultra-fast single-file check (returns only new issues by default).
-7. `codeguard_final_verify(scope?, deep?)` — final verification gate on changed files respecting Ratchet mode.
-8. `codeguard_audit_debt(path?, category?, format?)` — full technical debt report for visual inspection.
-9. `codeguard_complexity(path?, workspace?, top?, min_cc?)` — Tree-sitter AST function complexity analyzer (Cyclomatic Complexity, nesting, LOC, params) with refactoring suggestions.
-10. `codeguard_promote_rule(id, pattern, message, not_pattern?, include_paths?, exclude_paths?, vue_section?, ...)` — Compound Loop v2: turn a PR review finding into a sharp permanent YAML rule and dry-run it immediately.
+3. `codeguard_references(symbol_name, workspace?, limit?, include_enclosing_symbol?)` — 100% AST-verified callers & blast radius (excludes comments/strings), optionally returning each hit's enclosing method/function in one call.
+4. `codeguard_context(target_path, sections?, deduplicate?)` — returns workspace rules, matched Template Blueprints, Architecture Boundaries, Naming Conventions, and related reusable symbols with Progressive Disclosure (`sections`) and automatic session deduplication of unchanged static sections.
+5. `codeguard_batch(requests, fail_fast?)` — executes multiple read/navigation/check ops (`outline`, `read_symbol`, `references`, `reuse`, `context`, `check_file`, `complexity`, `constants`, `audit`, `final_verify`) in ONE MCP round-trip over the warm RAM session cache.
+6. `codeguard_find_reuse(query, kind?, workspace?, limit?)` — searches RAM-cached AST symbol registry (`<5ms` cached).
+7. `codeguard_check_file(file_path, include_baseline?)` — ultra-fast single-file check (returns only new issues by default).
+8. `codeguard_final_verify(scope?, deep?)` — final verification gate on changed files respecting Ratchet mode.
+9. `codeguard_audit_debt(path?, category?, format?)` — full technical debt report for visual inspection.
+10. `codeguard_complexity(path?, workspace?, top?, min_cc?)` — Tree-sitter AST function complexity analyzer (Cyclomatic Complexity, nesting, LOC, params) with refactoring suggestions.
+11. `codeguard_promote_rule(id, pattern, message, not_pattern?, include_paths?, exclude_paths?, vue_section?, ...)` — Compound Loop v2: turn a PR review finding into a sharp permanent YAML rule and dry-run it immediately.
 
 ## Architecture (4-Layer Cargo Workspace)
 
@@ -74,7 +83,7 @@ CodeGuard follows a compile-time enforced Hexagonal / Layered Workspace architec
 - `crates/codeguard-domain` — Pure data models, config schemas, path/glob/fingerprint utilities, and analyzer traits (zero I/O).
 - `crates/codeguard-infra` — Data access & system I/O (`config_repo`, `baseline_repo`, `rule_repo`, `source_loader`, `entrypoint_harvester`, `tool_config_loader`, `git_client`, `shell_runner`, `init_writer`).
 - `crates/codeguard-engines` — Pure in-memory static analysis engines (`parser`, `ast/{symbols,outline,references,fallback,complexity}`, `import_graph`, `rules`, `constants`, `templates`, `naming`, `deadcode`, `duplicate`, `ratchet`, unified `pipeline`).
-- `crates/codeguard-app` — Application Services (`AuditService`, `ContextService`, `NavigationService`, `GovernanceService`, `WorkspaceSession`).
+- `crates/codeguard-app` — Application Services (`AuditService`, `BatchService`, `ContextService`, `NavigationService`, `GovernanceService`, `WorkspaceSession`).
 - `src/` (root `codeguard` binary) — Thin driving interfaces (`cli`, `mcp`, `hooks`, `formatters`) depending strictly on `codeguard-app` + `codeguard-domain`.
 
 ## Security & Portability Notes

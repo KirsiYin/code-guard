@@ -144,7 +144,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "codeguard"
-version = "0.13.2"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "codeguard-app"
-version = "0.13.2"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "codeguard-domain",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "codeguard-domain"
-version = "0.13.2"
+version = "0.14.0"
 dependencies = [
  "globset",
  "hex",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "codeguard-engines"
-version = "0.13.2"
+version = "0.14.0"
 dependencies = [
  "codeguard-domain",
  "globset",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "codeguard-infra"
-version = "0.13.2"
+version = "0.14.0"
 dependencies = [
  "codeguard-domain",
  "ignore",

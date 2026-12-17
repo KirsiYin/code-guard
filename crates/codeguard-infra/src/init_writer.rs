@@ -134,10 +134,16 @@ fn build_mcp_and_agy_configs(
                 "matcher": "edit_file|write_file",
                 "hooks": [{ "type": "command", "command": format!("{} hook pre-edit", hook_bin), "timeout": 10 }]
             }],
-            "PostToolUse": [{
-                "matcher": "edit_file|write_file",
-                "hooks": [{ "type": "command", "command": format!("{} hook post-edit", hook_bin), "timeout": 10 }]
-            }],
+            "PostToolUse": [
+                {
+                    "matcher": "edit_file|write_file",
+                    "hooks": [{ "type": "command", "command": format!("{} hook post-edit", hook_bin), "timeout": 10 }]
+                },
+                {
+                    "matcher": "run_command",
+                    "hooks": [{ "type": "command", "command": format!("{} hook post-command", hook_bin), "timeout": 15 }]
+                }
+            ],
             "Stop": [{
                 "type": "command",
                 "command": format!("{} hook stop", hook_bin),
@@ -172,7 +178,8 @@ fn write_ide_adapters(
         "version": 1,
         "hooks": {
             "afterFileEdit": [{ "command": format!("{} hook post-edit", hook_bin) }],
-            "beforeShellExecution": [{ "command": format!("{} hook pre-edit", hook_bin) }]
+            "beforeShellExecution": [{ "command": format!("{} hook pre-edit", hook_bin) }],
+            "afterShellExecution": [{ "command": format!("{} hook post-command", hook_bin) }]
         }
     });
     write_file_with_context(
@@ -186,10 +193,16 @@ fn write_ide_adapters(
                 "matcher": "Edit|Write|MultiEdit",
                 "hooks": [{ "type": "command", "command": format!("{} hook pre-edit", hook_bin) }]
             }],
-            "PostToolUse": [{
-                "matcher": "Edit|Write|MultiEdit",
-                "hooks": [{ "type": "command", "command": format!("{} hook post-edit", hook_bin) }]
-            }],
+            "PostToolUse": [
+                {
+                    "matcher": "Edit|Write|MultiEdit",
+                    "hooks": [{ "type": "command", "command": format!("{} hook post-edit", hook_bin) }]
+                },
+                {
+                    "matcher": "Bash",
+                    "hooks": [{ "type": "command", "command": format!("{} hook post-command", hook_bin) }]
+                }
+            ],
             "Stop": [{
                 "hooks": [{ "type": "command", "command": format!("{} hook stop", hook_bin) }]
             }]
@@ -361,8 +374,8 @@ Run:
 
 This installs `.agents/plugins/codeguard/` containing:
 - `plugin.json` — plugin manifest (auto-discovered by Antigravity)
-- `mcp_config.json` — registers all 10 CodeGuard MCP tools
-- `hooks.json` — wires `PreToolUse`, `PostToolUse`, and `Stop` hooks natively
+- `mcp_config.json` — registers all 11 CodeGuard MCP tools (including `codeguard_batch`)
+- `hooks.json` — wires `PreToolUse`, `PostToolUse` (`edit_file|write_file` + `run_command`), and `Stop` hooks natively
 - `rules/AGENTS.md` — compact workflow reminder
 
 ## 2. Cursor / Claude Code / VS Code / Windsurf / Codex CLI
@@ -387,11 +400,12 @@ Add to `.githooks/pre-commit`:
 
 const ANTIGRAVITY_PLUGIN_RULE: &str = r#"# CodeGuard Workflow (Auto-Enforced)
 
-1. On large files (>300 lines), call `codeguard_outline` first and then `codeguard_read_symbol` for only the needed method/class instead of reading the entire file.
-2. Before refactoring or renaming any symbol, call `codeguard_references` to compute 100% AST-verified callers (blast radius).
-3. Before creating new components, helpers, composables, services, enums, or constants, call `codeguard_context` and `codeguard_find_reuse`.
-4. Never hardcode routes, permission codes, inline user-facing strings, or insert inline lint/type suppression directives — `PreToolUse` / `PostToolUse` hooks will catch and block them.
-5. Before finishing any code change, call `codeguard_final_verify` (use `deep: true` for final build/typecheck).
+1. Bundle 2+ read/explore queries (`outline`, `read_symbol`, `references`, `reuse`, `context`) into ONE `codeguard_batch` call (or pipe JSONL into `codeguard batch --stdin` when filtering large results via script) instead of sequential turns.
+2. On large files (>250 lines), use `codeguard_outline` then `codeguard_read_symbol` (read small files <150 lines directly).
+3. Before refactoring or renaming any symbol, call `codeguard_references` with `include_enclosing_symbol: true` to get AST-verified callers & containing functions in one call.
+4. Before creating new components, helpers, composables, services, enums, or constants, call `codeguard_context` (use `sections` for targeted slices; static sections auto-deduplicate per session) and `codeguard_find_reuse`.
+5. Never hardcode routes, permission codes, inline user-facing strings, or insert inline lint/type suppression directives — `PreToolUse` / `PostToolUse` (`edit_file|write_file` + `run_command`) hooks catch them automatically, so skip manual `codeguard_check_file` after small edits.
+6. Before finishing any code change, run `codeguard_final_verify` (`scope: 'changed'`, `deep: true` for final build/typecheck). Do not call `codeguard_audit_debt` just to verify your own diff.
 "#;
 
 const UNIVERSAL_JS_TS_RULES: &str = r#"rules:

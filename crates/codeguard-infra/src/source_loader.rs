@@ -1,7 +1,9 @@
 use crate::error::{InfraError, Result};
-use codeguard_domain::config::{is_source_file, lang_from_path, CodeguardConfig, WorkspaceConfig};
+use codeguard_domain::config::{
+    find_workspace_for_rel_path, is_source_file, lang_from_path, CodeguardConfig, WorkspaceConfig,
+};
 use codeguard_domain::models::ScannedFile;
-use codeguard_domain::util::build_globset;
+use codeguard_domain::util::{build_globset, is_excluded_build_path};
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 use std::fs;
@@ -33,10 +35,7 @@ pub fn load_single_scanned(root: &Path, cfg: &CodeguardConfig, fp: &str) -> Resu
         .unwrap_or(&abs)
         .to_string_lossy()
         .replace('\\', "/");
-    let ws_name = cfg
-        .workspaces
-        .iter()
-        .find(|w| w.root == "." || rel.starts_with(&format!("{}/", w.root.trim_end_matches('/'))))
+    let ws_name = find_workspace_for_rel_path(&cfg.workspaces, &rel)
         .map(|w| w.name.clone())
         .unwrap_or_else(|| "default".into());
 
@@ -79,17 +78,7 @@ pub fn collect_workspace_files(root: &Path, ws: &WorkspaceConfig) -> Vec<Scanned
             .to_string_lossy()
             .replace('\\', "/");
 
-        if rel_ws.contains("node_modules/")
-            || rel_ws.contains("/bin/")
-            || rel_ws.contains("/obj/")
-            || rel_ws.starts_with("bin/")
-            || rel_ws.starts_with("obj/")
-            || rel_ws.contains("/dist/")
-            || rel_ws.starts_with("dist/")
-            || rel_ws.contains("/target/")
-            || rel_ws.starts_with(".git/")
-            || rel_ws.contains("/.git/")
-        {
+        if is_excluded_build_path(&rel_ws) {
             continue;
         }
 

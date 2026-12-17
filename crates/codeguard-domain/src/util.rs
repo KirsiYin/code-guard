@@ -1,4 +1,5 @@
-use globset::{Glob, GlobSet, GlobSetBuilder};
+pub use globset::GlobSet;
+use globset::{Glob, GlobSetBuilder};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -61,6 +62,20 @@ pub fn to_kebab_case(input: &str) -> String {
         }
     }
     out
+}
+
+pub fn is_excluded_build_path(rel: &str) -> bool {
+    rel.contains("node_modules/")
+        || rel.contains("/bin/")
+        || rel.contains("/obj/")
+        || rel.starts_with("bin/")
+        || rel.starts_with("obj/")
+        || rel.contains("/dist/")
+        || rel.starts_with("dist/")
+        || rel.contains("/target/")
+        || rel.starts_with("target/")
+        || rel.starts_with(".git/")
+        || rel.contains("/.git/")
 }
 
 pub fn kebab_to_pascal(s: &str) -> String {

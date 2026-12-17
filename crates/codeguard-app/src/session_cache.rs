@@ -4,6 +4,7 @@ use codeguard_engines::constants::ConstantIndex;
 use codeguard_engines::reuse::SymbolIndex;
 use codeguard_infra::git_client::compute_workspace_git_signature;
 use codeguard_infra::source_loader::collect_all_files;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -65,6 +66,7 @@ pub struct WorkspaceSession {
     last_refresh: Option<Instant>,
     files_last_used: Option<Instant>,
     last_git_sig: String,
+    sent_context_hashes: HashMap<String, String>,
 }
 
 impl WorkspaceSession {
@@ -75,6 +77,11 @@ impl WorkspaceSession {
     /// Number of raw `ScannedFile` buffers currently retained in memory.
     pub fn cached_files_len(&self) -> usize {
         self.files.len()
+    }
+
+    /// Borrow currently cached raw `ScannedFile` buffers (call `ensure_files_loaded` first).
+    pub fn cached_files(&self) -> &[ScannedFile] {
+        &self.files
     }
 
     /// Refresh compact `SymbolIndex` (symbols only, `analyses` dropped immediately) & `ConstantIndex`.
@@ -126,6 +133,7 @@ impl WorkspaceSession {
         self.const_index = Some(cidx);
         self.last_git_sig = sig;
         self.last_refresh = Some(Instant::now());
+        self.sent_context_hashes.clear();
     }
 
     /// Release raw `ScannedFile` buffer once it has been idle for `FILE_CACHE_IDLE_TTL`.
@@ -144,11 +152,23 @@ impl WorkspaceSession {
         }
     }
 
+    /// Record a fingerprint for a static `codeguard_context` section (e.g. `rules:backend:ts`).
+    /// Returns `true` if the exact same payload was already sent earlier in this session.
+    pub fn mark_context_section_sent(&mut self, key: &str, fingerprint: &str) -> bool {
+        if self.sent_context_hashes.get(key).map(String::as_str) == Some(fingerprint) {
+            return true;
+        }
+        self.sent_context_hashes
+            .insert(key.to_string(), fingerprint.to_string());
+        false
+    }
+
     pub fn invalidate(&mut self) {
         self.last_refresh = None;
         self.files_last_used = None;
         self.files = Vec::new();
         self.sym_index = None;
         self.const_index = None;
+        self.sent_context_hashes.clear();
     }
 }

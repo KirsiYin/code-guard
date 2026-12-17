@@ -16,6 +16,16 @@ enum HookClient {
 pub fn handle_hook(root: &Path, event: &str, file_arg: Option<&str>, deep: bool) -> Result<i32> {
     let stdin_json = read_stdin_json_if_piped();
     let client = detect_client(stdin_json.as_ref());
+
+    // Zero-overhead fast path for `post-command`: bail BEFORE loading `.codeguard.yml` or spinning up
+    // Rayon threads whenever the shell command failed (preserve original error) or is strictly read-only.
+    if event == "post-command" && should_skip_post_command(client, stdin_json.as_ref()) {
+        if client == HookClient::Antigravity {
+            println!("{{}}");
+        }
+        return Ok(0);
+    }
+
     let effective_root = resolve_effective_root(root, stdin_json.as_ref());
     let cfg = GovernanceService::load_config(&effective_root)?;
 
@@ -32,6 +42,7 @@ pub fn handle_hook(root: &Path, event: &str, file_arg: Option<&str>, deep: bool)
             stdin_json.as_ref(),
         ),
         "post-edit" => handle_post_edit(&effective_root, &cfg, client, target_file.as_deref()),
+        "post-command" => handle_post_command(&effective_root, &cfg, client),
         "stop" | "pre-commit" => handle_final_gate(
             &effective_root,
             &cfg,
@@ -42,7 +53,7 @@ pub fn handle_hook(root: &Path, event: &str, file_arg: Option<&str>, deep: bool)
         ),
         other => {
             eprintln!(
-                "Unknown hook event: {other}. Expected pre-edit | post-edit | stop | pre-commit"
+                "Unknown hook event: {other}. Expected pre-edit | post-edit | post-command | stop | pre-commit"
             );
             Ok(2)
         }
@@ -204,6 +215,216 @@ fn handle_post_edit(
 
     let has_blocking = actionable.iter().any(|i| is_blocking_issue(i));
     Ok(if has_blocking { 2 } else { 0 })
+}
+
+fn should_skip_post_command(client: HookClient, stdin_json: Option<&Value>) -> bool {
+    // Preserve original command errors in Antigravity rather than overwriting them.
+    if client == HookClient::Antigravity
+        && stdin_json
+            .and_then(|v| v.get("error"))
+            .and_then(|e| e.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    extract_command_from_hook_json(stdin_json).is_some_and(is_readonly_shell_command)
+}
+
+fn handle_post_command(root: &Path, cfg: &CodeguardConfig, client: HookClient) -> Result<i32> {
+    const MAX_FILES_PER_POST_CMD: usize = 50;
+    const MAX_HOOK_LINES: usize = 30;
+    const POST_CMD_RECENCY_SECS: u64 = 15;
+
+    let res = AuditService::check_changed_fast_with_age(
+        root,
+        cfg,
+        MAX_FILES_PER_POST_CMD,
+        Some(POST_CMD_RECENCY_SECS),
+    )?;
+    if res.actionable_issues.is_empty() {
+        if client == HookClient::Antigravity {
+            println!("{{}}");
+        }
+        return Ok(0);
+    }
+
+    if client == HookClient::Antigravity {
+        return emit_antigravity_post_command(&res, MAX_HOOK_LINES);
+    }
+
+    let payload = json!({
+        "hook": "post-command",
+        "checked_files": res.checked_files,
+        "failed_files": res.failed_files,
+        "passed": !res.has_blocking,
+        "instruction": "Fix the code modified by your shell command (no disable comments); follow each reuse_hint.",
+        "total_new_violations": res.actionable_issues.len(),
+        "new_violations": res.actionable_issues.iter().take(MAX_HOOK_LINES).map(|i| json!({
+            "file": i.file,
+            "rule": i.rule_id,
+            "severity": i.severity,
+            "line": i.line,
+            "message": i.message,
+            "reuse_hint": i.reuse_hint
+        })).collect::<Vec<_>>()
+    });
+    eprintln!("{}", serde_json::to_string_pretty(&payload)?);
+
+    Ok(if res.has_blocking { 2 } else { 0 })
+}
+
+fn emit_antigravity_post_command(
+    res: &codeguard_app::audit_service::ChangedFastCheckResult,
+    max_lines: usize,
+) -> Result<i32> {
+    // Only overwrite Antigravity command output when blocking issues exist so minor warnings
+    // never clobber stdout. (Recency was already filtered before AST parsing.)
+    let blocking: Vec<_> = res
+        .actionable_issues
+        .iter()
+        .filter(|i| is_blocking_issue(i))
+        .collect();
+    if blocking.is_empty() {
+        println!("{{}}");
+        return Ok(0);
+    }
+    let lines: Vec<String> = blocking
+        .iter()
+        .take(max_lines)
+        .map(|i| {
+            format!(
+                "- [{}] `{}` `{}:{}`: {} {}",
+                i.severity.to_string().to_uppercase(),
+                i.rule_id,
+                i.file,
+                i.line,
+                i.message,
+                i.reuse_hint
+                    .as_ref()
+                    .map(|h| format!("(Fix: {h})"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    let overflow = if blocking.len() > max_lines {
+        format!("\n... and {} more blocking violation(s)", blocking.len() - max_lines)
+    } else {
+        String::new()
+    };
+    let notice = format!(
+        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{}{}",
+        res.failed_files.len(),
+        blocking.len(),
+        lines.join("\n"),
+        overflow
+    );
+    println!("{}", json!({ "overwriteResult": notice }));
+    Ok(0)
+}
+
+fn extract_command_from_hook_json(val: Option<&Value>) -> Option<&str> {
+    let v = val?;
+    for ptr in [
+        "/toolCall/args/CommandLine",
+        "/toolCall/args/command",
+        "/tool_input/command",
+        "/command",
+    ] {
+        if let Some(s) = v.pointer(ptr).and_then(|x| x.as_str()) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+fn is_readonly_shell_command(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Reject multiline commands, redirections, backgrounding/chaining (`&`, `&&`, `||`, `;`),
+    // subshells, and xargs outright.
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        return false;
+    }
+    for write_marker in [">", "&", "||", ";", "$(", "`", "xargs"] {
+        if trimmed.contains(write_marker) {
+            return false;
+        }
+    }
+
+    // For piped commands, require the source segment to be read-only AND every downstream sink
+    // to be a strictly read-only filter (blocks `echo ... | python3 -`, `cat a | sh`, `ls |tee`, `sort -o`).
+    let mut segments = trimmed.split('|');
+    let Some(first_seg) = segments.next() else {
+        return false;
+    };
+    if !is_readonly_single_segment(first_seg) {
+        return false;
+    }
+    for sink in segments {
+        let sink_tokens: Vec<&str> = sink.split_whitespace().collect();
+        let sink_bin = sink_tokens.first().copied().unwrap_or("");
+        if sink_bin == "sort"
+            && sink_tokens
+                .iter()
+                .any(|t| *t == "-o" || t.starts_with("-o") || t.starts_with("--output"))
+        {
+            return false;
+        }
+        if !matches!(
+            sink_bin,
+            "head" | "tail" | "wc" | "grep" | "rg" | "sort" | "uniq" | "cut" | "tr" | "jq" | "less" | "cat"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_readonly_single_segment(seg: &str) -> bool {
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    let Some(&first) = tokens.first() else {
+        return false;
+    };
+    let second = tokens.get(1).copied().unwrap_or("");
+
+    match first {
+        "ls" | "ll" | "pwd" | "cat" | "head" | "tail" | "less" | "rg" | "grep" | "tree" | "wc"
+        | "which" | "printenv" | "echo" | "printf" | "stat" | "file" | "ps" | "uname" | "whoami"
+        | "date" | "du" | "df" | "codeguard" | "pytest" => true,
+        "find" => !tokens.iter().any(|t| {
+            matches!(
+                *t,
+                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fls" | "-fprintf"
+            )
+        }),
+        "fd" => !tokens
+            .iter()
+            .any(|t| matches!(*t, "-x" | "-X" | "--exec" | "--exec-batch")),
+        "git" => matches!(
+            second,
+            "status" | "diff" | "log" | "show" | "branch" | "rev-parse" | "ls-files" | "grep"
+                | "add"
+        ),
+        "cargo" => matches!(second, "test" | "clippy" | "check" | "build" | "metadata" | "tree"),
+        "docker" => matches!(second, "ps" | "logs" | "images" | "inspect" | "info" | "version"),
+        "kubectl" => matches!(second, "get" | "describe" | "logs" | "version" | "config"),
+        "npm" | "pnpm" | "yarn" => match second {
+            "test" | "ls" | "list" => true,
+            "run" => {
+                let script = tokens.get(2).copied().unwrap_or("");
+                matches!(script, "test" | "lint" | "check" | "typecheck" | "type-check")
+            }
+            _ => false,
+        },
+        "go" => matches!(second, "test" | "vet" | "list" | "build"),
+        "dotnet" => matches!(second, "test" | "build" | "list"),
+        _ => false,
+    }
 }
 
 fn handle_final_gate(
