@@ -88,24 +88,14 @@ fn collect_vue_template_ref_lines(
     kebab: &str,
     hit_lines: &mut Vec<usize>,
 ) {
-    let mut template_depth: usize = 0;
-    for (idx, line) in content.lines().enumerate() {
-        let opens = line.matches("<template").count();
-        let closes = line.matches("</template>").count();
-        if template_depth == 0 && opens > 0 {
-            template_depth = template_depth.saturating_add(opens).saturating_sub(closes);
-            continue;
+    crate::parser::for_each_vue_template_line(content, |idx, line| {
+        let has_exact = line
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+            .any(|t| t == symbol_name || (!kebab.is_empty() && t == kebab));
+        if has_exact {
+            hit_lines.push(idx + 1);
         }
-        if template_depth > 0 {
-            let has_exact = line
-                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                .any(|t| t == symbol_name || (!kebab.is_empty() && t == kebab));
-            if has_exact {
-                hit_lines.push(idx + 1);
-            }
-            template_depth = template_depth.saturating_add(opens).saturating_sub(closes);
-        }
-    }
+    });
 }
 
 fn resolve_enclosing_symbol(entries: &[OutlineEntry], line: usize) -> Option<String> {

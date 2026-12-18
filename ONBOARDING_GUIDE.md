@@ -39,8 +39,8 @@ bash install.sh --install-rust
 # Cài bản mới nhất trên nhánh main:
 cargo install --git https://github.com/KirsiYin/code-guard.git --force
 
-# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.14.0):
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.0 --force
+# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.14.1):
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.1 --force
 ```
 
 **Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):

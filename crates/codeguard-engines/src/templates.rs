@@ -145,22 +145,11 @@ fn check_template_forbidden(
         let mut in_block_comment = false;
         for (idx, raw_line) in file.content.lines().enumerate() {
             let trimmed = raw_line.trim();
-            if in_block_comment {
-                if trimmed.contains("*/") || trimmed.contains("-->") {
-                    in_block_comment = false;
-                }
-                continue;
-            }
-            if trimmed.starts_with("/*") || trimmed.starts_with("<!--") {
-                if !trimmed.contains("*/") && !trimmed.contains("-->") {
-                    in_block_comment = true;
-                }
-                continue;
-            }
-            if trimmed.starts_with("//")
-                || (file.lang == "py" && trimmed.starts_with('#'))
-                || trimmed.starts_with('*')
-            {
+            if crate::parser::is_comment_only_line(
+                trimmed,
+                &mut in_block_comment,
+                file.lang == "py",
+            ) {
                 continue;
             }
             if re.is_match(raw_line) {

@@ -139,25 +139,10 @@ pub fn scan_single_file(file: &ScannedFile, rules: &[CompiledRule]) -> Vec<Issue
             let line_no = idx + 1;
             let trimmed = raw_line.trim();
 
-            if !is_bypass_rule {
-                if in_block_comment {
-                    if trimmed.contains("*/") || trimmed.contains("-->") {
-                        in_block_comment = false;
-                    }
-                    continue;
-                }
-                if trimmed.starts_with("/*") || trimmed.starts_with("<!--") {
-                    if !trimmed.contains("*/") && !trimmed.contains("-->") {
-                        in_block_comment = true;
-                    }
-                    continue;
-                }
-                if trimmed.starts_with("//")
-                    || trimmed.starts_with('#')
-                    || trimmed.starts_with('*')
-                {
-                    continue;
-                }
+            if !is_bypass_rule
+                && crate::parser::is_comment_only_line(trimmed, &mut in_block_comment, true)
+            {
+                continue;
             }
 
             if let (Some(req_sec), Some(sections)) = (&rule.def.vue_section, &vue_sections)

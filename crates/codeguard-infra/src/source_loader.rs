@@ -120,3 +120,33 @@ pub fn collect_all_files(root: &Path, cfg: &CodeguardConfig) -> Vec<ScannedFile>
     }
     all
 }
+
+/// Deterministic sorted bounded-depth DFS file walker shared across config/tool discovery.
+pub fn walk_files_bounded(
+    start: PathBuf,
+    max_depth: usize,
+    skip_dir: impl Fn(&str) -> bool,
+    mut on_file: impl FnMut(&Path, &str) -> std::ops::ControlFlow<()>,
+) {
+    let mut stack = vec![(start, 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > max_depth {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        sorted.sort();
+        for path in sorted {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if path.is_dir() {
+                if !skip_dir(name) {
+                    stack.push((path, depth + 1));
+                }
+            } else if on_file(&path, name).is_break() {
+                return;
+            }
+        }
+    }
+}

@@ -314,29 +314,26 @@ fn is_valid_eslint_sample_file(path: &Path, name: &str) -> bool {
 fn find_sample_js_ts_file(ws_dir: &Path) -> Option<PathBuf> {
     let src = ws_dir.join("src");
     let start = if src.is_dir() { src } else { ws_dir.to_path_buf() };
-    let mut stack = vec![(start, 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > 4 {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        sorted.sort();
-        for p in sorted {
-            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if p.is_dir() {
-                if !matches!(
-                    name.to_lowercase().as_str(),
-                    "node_modules" | "dist" | ".git" | "coverage" | "tests" | "test" | "__tests__"
-                ) {
-                    stack.push((p, depth + 1));
-                }
-            } else if is_valid_eslint_sample_file(&p, name) {
-                return Some(p);
+    let mut found = None;
+    crate::source_loader::walk_files_bounded(
+        start,
+        4,
+        |name| {
+            matches!(
+                name.to_lowercase().as_str(),
+                "node_modules" | "dist" | ".git" | "coverage" | "tests" | "test" | "__tests__"
+            )
+        },
+        |path, name| {
+            if is_valid_eslint_sample_file(path, name) {
+                found = Some(path.to_path_buf());
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
             }
-        }
-    }
-    None
+        },
+    );
+    found
 }
 
 fn run_eslint_print_config(ws_dir: &Path, sample: &Path) -> Option<InheritedToolPolicy> {

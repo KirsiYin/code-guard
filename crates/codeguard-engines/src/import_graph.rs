@@ -891,13 +891,16 @@ fn resolve_python(
     }
     let py_suffix = format!("{mod_rel}.py");
     let init_suffix = format!("{mod_rel}/__init__.py");
+    match_path_suffixes(file_list, &py_suffix, &init_suffix)
+}
+
+fn match_path_suffixes(file_list: &[&str], suffix_a: &str, suffix_b: &str) -> ResolvedImport {
+    let slash_a = format!("/{suffix_a}");
+    let slash_b = format!("/{suffix_b}");
     let matches: Vec<String> = file_list
         .iter()
         .filter(|&&p| {
-            p == py_suffix
-                || p == init_suffix
-                || p.ends_with(&format!("/{py_suffix}"))
-                || p.ends_with(&format!("/{init_suffix}"))
+            p == suffix_a || p == suffix_b || p.ends_with(&slash_a) || p.ends_with(&slash_b)
         })
         .map(|s| (*s).to_string())
         .collect();
@@ -1001,21 +1004,7 @@ fn resolve_php(
         .strip_prefix("App/")
         .map(|s| format!("app/{s}"))
         .unwrap_or_else(|| suffix.clone());
-    let matches: Vec<String> = file_list
-        .iter()
-        .filter(|&&p| {
-            p == suffix
-                || p == stripped_app
-                || p.ends_with(&format!("/{suffix}"))
-                || p.ends_with(&format!("/{stripped_app}"))
-        })
-        .map(|s| (*s).to_string())
-        .collect();
-    if matches.is_empty() {
-        ResolvedImport::None
-    } else {
-        ResolvedImport::Local(matches)
-    }
+    match_path_suffixes(file_list, &suffix, &stripped_app)
 }
 
 // ── Tarjan Strongly Connected Components (Runtime Circular Import Detection) ──

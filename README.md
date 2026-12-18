@@ -72,7 +72,7 @@ EOF
 6. `codeguard_find_reuse(query, kind?, workspace?, limit?)` — searches RAM-cached AST symbol registry (`<5ms` cached).
 7. `codeguard_check_file(file_path, include_baseline?)` — ultra-fast single-file check (returns only new issues by default).
 8. `codeguard_final_verify(scope?, deep?)` — final verification gate on changed files respecting Ratchet mode.
-9. `codeguard_audit_debt(path?, category?, format?)` — full technical debt report for visual inspection.
+9. `codeguard_audit_debt(path?, category?, format?, include_baseline?)` — technical debt audit (defaults to compact minified `json` with summary + NEW issues; pass `include_baseline: true` or `format: "md"` to inspect `[BASELINE]` debt).
 10. `codeguard_complexity(path?, workspace?, top?, min_cc?)` — Tree-sitter AST function complexity analyzer (Cyclomatic Complexity, nesting, LOC, params) with refactoring suggestions.
 11. `codeguard_promote_rule(id, pattern, message, not_pattern?, include_paths?, exclude_paths?, vue_section?, ...)` — Compound Loop v2: turn a PR review finding into a sharp permanent YAML rule and dry-run it immediately.
 

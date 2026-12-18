@@ -543,33 +543,15 @@ fn discover_golden_file(
         if !base.is_dir() {
             continue;
         }
-        let mut stack = vec![(base, 0usize)];
-        while let Some((curr, depth)) = stack.pop() {
-            if depth > 4 {
-                continue;
+        crate::source_loader::walk_files_bounded(base, 4, is_ignored_golden_dir, |path, name| {
+            if let Some((dist, rel)) =
+                evaluate_golden_candidate(ws_dir, path, name, exts, required_suffix)
+                && best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true)
+            {
+                best = Some((dist, rel));
             }
-            let Ok(entries) = fs::read_dir(&curr) else {
-                continue;
-            };
-            let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-            sorted.sort();
-            for path in sorted {
-                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if path.is_dir() {
-                    if !is_ignored_golden_dir(name) {
-                        stack.push((path, depth + 1));
-                    }
-                    continue;
-                }
-                if let Some((dist, rel)) =
-                    evaluate_golden_candidate(ws_dir, &path, name, exts, required_suffix)
-                {
-                    if best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true) {
-                        best = Some((dist, rel));
-                    }
-                }
-            }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
         if best.is_some() {
             break;
         }

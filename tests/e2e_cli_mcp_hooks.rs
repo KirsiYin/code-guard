@@ -552,14 +552,21 @@ fn e2e_p1_mcp_batch_enclosing_refs_and_context_dedup() {
     assert!(v_sec.get("architecture_boundaries").is_some());
     assert!(v_sec.get("active_rules").is_none());
 
+    // Snapshot baseline so we can verify codeguard_audit_debt default JSON vs include_baseline vs md
+    let base_out = run_cli(r, &["baseline"]);
+    assert!(base_out.status.success());
+
     // 2. MCP session: codeguard_references(include_enclosing_symbol=true),
-    //    codeguard_context deduplication across 2 calls, and codeguard_batch
+    //    codeguard_context deduplication across 2 calls, codeguard_batch, and codeguard_audit_debt defaults
     let requests = [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"codeguard_references","arguments":{"symbol_name":"OrderStatus","include_enclosing_symbol":true}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"codeguard_context","arguments":{"target_path":"src/services/orderService.ts"}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"codeguard_context","arguments":{"target_path":"src/constants/status.ts"}}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"codeguard_batch","arguments":{"requests":[{"id":10,"op":"outline","args":{"file_path":"src/services/orderService.ts"}},{"id":11,"op":"references","args":{"symbol_name":"OrderStatus","include_enclosing_symbol":true}},{"id":12,"args":{}},{"id":13,"op":"outline","args":{"file_path":"/etc/hosts"}}]}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"codeguard_audit_debt","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"codeguard_audit_debt","arguments":{"include_baseline":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"codeguard_audit_debt","arguments":{"format":"md"}}}"#,
     ]
     .join("\n")
         + "\n";
@@ -571,23 +578,26 @@ fn e2e_p1_mcp_batch_enclosing_refs_and_context_dedup() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 5);
+    assert_eq!(lines.len(), 8);
 
     // Enclosing symbol included in markdown
     let refs_md = lines[1]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(refs_md.contains("(in `checkOrder`)"), "got: {refs_md}");
 
-    // 1st context call sends full active_rules; 2nd call deduplicates unchanged workspace sections
-    let ctx1: Value =
-        serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    let ctx2: Value =
-        serde_json::from_str(lines[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // 1st context call sends full active_rules; 2nd call deduplicates unchanged workspace sections (minified JSON)
+    let ctx1_text = lines[2]["result"]["content"][0]["text"].as_str().unwrap();
+    let ctx2_text = lines[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!ctx1_text.contains('\n'), "context JSON should be minified");
+    assert!(!ctx2_text.contains('\n'), "context JSON should be minified");
+    let ctx1: Value = serde_json::from_str(ctx1_text).unwrap();
+    let ctx2: Value = serde_json::from_str(ctx2_text).unwrap();
     assert!(ctx1["active_rules"].is_array());
     assert_eq!(ctx2["active_rules"]["unchanged_in_session"], true);
 
-    // codeguard_batch returns 2 succeeded + 2 isolated failures (including malformed item missing `op`)
-    let batch_res: Value =
-        serde_json::from_str(lines[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // codeguard_batch returns minified JSON with 2 succeeded + 2 isolated failures
+    let batch_text = lines[4]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!batch_text.contains('\n'), "batch JSON should be minified");
+    let batch_res: Value = serde_json::from_str(batch_text).unwrap();
     assert_eq!(batch_res["total"], 4);
     assert_eq!(batch_res["succeeded"], 2);
     assert_eq!(batch_res["failed"], 2);
@@ -603,6 +613,44 @@ fn e2e_p1_mcp_batch_enclosing_refs_and_context_dedup() {
         .unwrap()
         .contains("Invalid batch request item"));
     assert_eq!(batch_res["results"][3]["ok"], false);
+
+    // codeguard_audit_debt({}) defaults to compact minified JSON (NEW only -> 0 actionable when baselined)
+    let audit_default_text = lines[5]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !audit_default_text.contains('\n'),
+        "audit_debt default JSON should be minified"
+    );
+    let audit_default: Value = serde_json::from_str(audit_default_text).unwrap();
+    assert_eq!(audit_default["new_issues"], 0);
+    assert!(audit_default["actionable_issues"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // codeguard_audit_debt({include_baseline: true}) includes baselined debt in minified JSON
+    let audit_base_text = lines[6]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!audit_base_text.contains('\n'));
+    let audit_base: Value = serde_json::from_str(audit_base_text).unwrap();
+    assert!(
+        audit_base["baseline_issues"].as_u64().unwrap_or(0) > 0,
+        "expected baselined issues in fixture"
+    );
+    let items = audit_base["actionable_issues"].as_array().unwrap();
+    assert!(!items.is_empty());
+    assert_eq!(items[0]["in_baseline"], true);
+
+    // CLI parity: `codeguard audit --format json --include-baseline` returns minified JSON with baselined items
+    let cli_audit = run_cli(r, &["audit", "--format", "json", "--include-baseline"]);
+    assert!(cli_audit.status.success());
+    let cli_audit_txt = String::from_utf8_lossy(&cli_audit.stdout);
+    let cli_audit_trimmed = cli_audit_txt.trim();
+    assert!(!cli_audit_trimmed.contains('\n'));
+    let cli_audit_val: Value = serde_json::from_str(cli_audit_trimmed).unwrap();
+    assert_eq!(cli_audit_val["actionable_issues"][0]["in_baseline"], true);
+
+    // codeguard_audit_debt({format: "md"}) returns human Markdown report
+    let audit_md = lines[7]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(audit_md.contains("# CodeGuard Audit Report"));
 }
 
 #[test]

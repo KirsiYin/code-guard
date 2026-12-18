@@ -341,6 +341,7 @@ fn op_audit(root: &Path, cfg: &CodeguardConfig, args: &Value) -> Result<Value> {
     let category = opt_str(args, &["category"]);
     let deep = opt_bool(args, "deep", false);
     let strict_baseline = opt_bool(args, "strict_baseline", false);
+    let include_baseline = opt_bool(args, "include_baseline", false);
     let max_issues = opt_usize(args, "max_issues", 60);
     let report = AuditService::audit_repo(
         root,
@@ -354,7 +355,11 @@ fn op_audit(root: &Path, cfg: &CodeguardConfig, args: &Value) -> Result<Value> {
             ..Default::default()
         },
     )?;
-    Ok(audit_report_compact_value(&report, max_issues))
+    Ok(audit_report_compact_value_with_options(
+        &report,
+        max_issues,
+        include_baseline,
+    ))
 }
 
 fn op_final_verify(root: &Path, cfg: &CodeguardConfig, args: &Value) -> Result<Value> {
@@ -491,10 +496,18 @@ pub fn constants_to_json(res: &ConstantsAuditResult, top: usize) -> Value {
 }
 
 pub fn audit_report_compact_value(report: &AuditReport, max_issues: usize) -> Value {
+    audit_report_compact_value_with_options(report, max_issues, false)
+}
+
+pub fn audit_report_compact_value_with_options(
+    report: &AuditReport,
+    max_issues: usize,
+    include_baseline: bool,
+) -> Value {
     let blocking: Vec<&Issue> = report
         .issues
         .iter()
-        .filter(|i| !i.in_baseline || report.mode == "strict")
+        .filter(|i| include_baseline || !i.in_baseline || report.mode == "strict")
         .take(max_issues)
         .collect();
 
@@ -508,15 +521,23 @@ pub fn audit_report_compact_value(report: &AuditReport, max_issues: usize) -> Va
         "baseline_issues": report.baseline_issues,
         "stale_baseline_count": report.stale_baseline_count,
         "top_rules": report.top_rules.iter().take(8).collect::<Vec<_>>(),
-        "actionable_issues": blocking.iter().map(|i| json!({
-            "rule": i.rule_id,
-            "category": i.category,
-            "severity": i.severity,
-            "file": i.file,
-            "line": i.line,
-            "message": i.message,
-            "snippet": i.snippet,
-            "reuse_hint": i.reuse_hint,
-        })).collect::<Vec<_>>(),
+        "actionable_issues": blocking.iter().map(|i| {
+            let mut item = json!({
+                "rule": i.rule_id,
+                "category": i.category,
+                "severity": i.severity,
+                "file": i.file,
+                "line": i.line,
+                "message": i.message,
+                "snippet": i.snippet,
+                "reuse_hint": i.reuse_hint,
+            });
+            if include_baseline {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("in_baseline".into(), json!(i.in_baseline));
+                }
+            }
+            item
+        }).collect::<Vec<_>>(),
     })
 }

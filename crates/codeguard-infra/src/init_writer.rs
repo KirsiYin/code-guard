@@ -405,7 +405,7 @@ const ANTIGRAVITY_PLUGIN_RULE: &str = r#"# CodeGuard Workflow (Auto-Enforced)
 3. Before refactoring or renaming any symbol, call `codeguard_references` with `include_enclosing_symbol: true` to get AST-verified callers & containing functions in one call.
 4. Before creating new components, helpers, composables, services, enums, or constants, call `codeguard_context` (use `sections` for targeted slices; static sections auto-deduplicate per session) and `codeguard_find_reuse`.
 5. Never hardcode routes, permission codes, inline user-facing strings, or insert inline lint/type suppression directives — `PreToolUse` / `PostToolUse` (`edit_file|write_file` + `run_command`) hooks catch them automatically, so skip manual `codeguard_check_file` after small edits.
-6. Before finishing any code change, run `codeguard_final_verify` (`scope: 'changed'`, `deep: true` for final build/typecheck). Do not call `codeguard_audit_debt` just to verify your own diff.
+6. Before finishing any code change, run `codeguard_final_verify` (`scope: 'changed'`, `deep: true` for final build/typecheck). Do not call `codeguard_audit_debt` just to verify your own diff (for repo debt inspection, `codeguard_audit_debt` defaults to compact `format: 'json'` returning summary counts + NEW issues only; pass `include_baseline: true` or `format: 'md'` only when inspecting legacy `[BASELINE]` items).
 "#;
 
 const UNIVERSAL_JS_TS_RULES: &str = r#"rules:

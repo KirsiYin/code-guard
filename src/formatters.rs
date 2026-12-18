@@ -1,4 +1,4 @@
-use codeguard_app::batch_service::audit_report_compact_value;
+use codeguard_app::batch_service::audit_report_compact_value_with_options;
 use codeguard_app::navigation_service::{ComplexityReportResult, OutlineResult};
 use codeguard_domain::models::{AuditReport, Category, Issue, ReferenceHit, Severity};
 use serde_json::Value;
@@ -103,8 +103,16 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
 }
 
 pub fn format_compact_llm_json(report: &AuditReport, max_issues: usize) -> String {
-    let payload = audit_report_compact_value(report, max_issues);
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+    format_compact_llm_json_with_options(report, max_issues, false)
+}
+
+pub fn format_compact_llm_json_with_options(
+    report: &AuditReport,
+    max_issues: usize,
+    include_baseline: bool,
+) -> String {
+    let payload = audit_report_compact_value_with_options(report, max_issues, include_baseline);
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
 }
 
 pub fn format_context_markdown(ctx: &Value) -> String {

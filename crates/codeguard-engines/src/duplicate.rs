@@ -350,21 +350,9 @@ fn tokenize_scanned_file(file: &ScannedFile, skip_vue_template: bool) -> Vec<Cod
 }
 
 fn tokenize_vue_template_blocks(content: &str, out: &mut Vec<CodeToken>) {
-    let mut depth = 0usize;
-    for (idx, line) in content.lines().enumerate() {
-        let opens = line.matches("<template").count();
-        let closes = line.matches("</template>").count();
-        if depth == 0 && opens > 0 {
-            depth = depth.saturating_add(opens).saturating_sub(closes);
-            continue;
-        }
-        if depth > 0 {
-            depth = depth.saturating_add(opens).saturating_sub(closes);
-            if depth > 0 || closes == 0 {
-                tokenize_plain_fallback(line, idx, out);
-            }
-        }
-    }
+    crate::parser::for_each_vue_template_line(content, |idx, line| {
+        tokenize_plain_fallback(line, idx, out);
+    });
 }
 
 fn tokenize_source(source: &str, line_offset: usize, language: Language, out: &mut Vec<CodeToken>) {

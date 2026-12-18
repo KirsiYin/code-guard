@@ -1,6 +1,6 @@
 use crate::formatters::{
-    format_compact_llm_json, format_complexity_markdown, format_context_markdown,
-    format_human_markdown, format_outline_markdown,
+    format_compact_llm_json, format_compact_llm_json_with_options, format_complexity_markdown,
+    format_context_markdown, format_human_markdown, format_outline_markdown,
 };
 use crate::{hooks, mcp};
 use anyhow::{Context, Result};
@@ -90,6 +90,9 @@ enum Commands {
         /// Fail if `.codeguard/baseline.json` contains stale resolved entries (enforces shrink-only debt)
         #[arg(long)]
         strict_baseline: bool,
+        /// When `--format json`, include [BASELINE] legacy debt items in `actionable_issues` too
+        #[arg(long)]
+        include_baseline: bool,
     },
     /// Snapshot current issues into .codeguard/baseline.json (enables Ratchet mode)
     Baseline,
@@ -299,6 +302,7 @@ fn dispatch_command(root: &Path, command: Commands) -> Result<ExitCode> {
             max_items,
             deep,
             strict_baseline,
+            include_baseline,
         } => {
             let opts = AuditOptions {
                 path_filter: path.as_deref(),
@@ -308,7 +312,7 @@ fn dispatch_command(root: &Path, command: Commands) -> Result<ExitCode> {
                 strict_baseline,
                 ..Default::default()
             };
-            cmd_audit(root, opts, &format, max_items)
+            cmd_audit(root, opts, &format, max_items, include_baseline)
         }
         Commands::Baseline => cmd_baseline(root),
         Commands::SyncConfig => {
@@ -384,11 +388,15 @@ fn cmd_audit(
     opts: AuditOptions<'_>,
     format: &str,
     max_items: usize,
+    include_baseline: bool,
 ) -> Result<ExitCode> {
     let cfg = GovernanceService::load_config(root)?;
     let rep = AuditService::audit_repo(root, &cfg, &opts)?;
     if format == "json" {
-        println!("{}", format_compact_llm_json(&rep, max_items));
+        println!(
+            "{}",
+            format_compact_llm_json_with_options(&rep, max_items, include_baseline)
+        );
     } else {
         println!("{}", format_human_markdown(&rep, max_items));
     }
@@ -460,7 +468,7 @@ fn cmd_reuse(
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::search_reuse(root, &cfg, None, query, kind, workspace, limit);
     if format == "json" {
-        println!("{}", serde_json::to_string_pretty(&reuse_to_json(query, &res, false))?);
+        println!("{}", serde_json::to_string(&reuse_to_json(query, &res, false))?);
         return Ok(ExitCode::SUCCESS);
     }
     println!(
@@ -482,7 +490,7 @@ fn cmd_outline(root: &Path, file: &str, filter: Option<&str>, format: &str) -> R
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::outline(root, &cfg, file, filter)?;
     if format == "json" {
-        println!("{}", serde_json::to_string_pretty(&outline_to_json(&res))?);
+        println!("{}", serde_json::to_string(&outline_to_json(&res))?);
     } else {
         print!("{}", format_outline_markdown(&res));
     }
@@ -493,7 +501,7 @@ fn cmd_read(root: &Path, file: &str, symbol: &str, format: &str) -> Result<ExitC
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::read_symbol(root, &cfg, file, symbol)?;
     if format == "json" {
-        println!("{}", serde_json::to_string_pretty(&read_symbol_to_json(symbol, &res))?);
+        println!("{}", serde_json::to_string(&read_symbol_to_json(symbol, &res))?);
         return Ok(ExitCode::SUCCESS);
     }
     if res.slices.is_empty() {
@@ -527,7 +535,7 @@ fn cmd_refs(
         enclosing,
     )?;
     if format == "json" {
-        println!("{}", serde_json::to_string_pretty(&references_to_json(symbol, &hits, limit))?);
+        println!("{}", serde_json::to_string(&references_to_json(symbol, &hits, limit))?);
         return Ok(ExitCode::SUCCESS);
     }
     println!("Found {} AST references for `{symbol}`:\n", hits.len());
@@ -566,7 +574,7 @@ fn cmd_context(
     if format == "md" {
         print!("{}", format_context_markdown(&ctx));
     } else {
-        println!("{}", serde_json::to_string_pretty(&ctx)?);
+        println!("{}", serde_json::to_string(&ctx)?);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -627,7 +635,7 @@ fn run_batch_reader<R: BufRead, W: Write>(
                 writeln!(out, "{}", serde_json::to_string(resp)?)?;
             }
         } else {
-            writeln!(out, "{}", serde_json::to_string_pretty(&responses)?)?;
+            writeln!(out, "{}", serde_json::to_string(&responses)?)?;
         }
         out.flush()?;
         return Ok(if fail_fast && any_failed {
@@ -689,7 +697,7 @@ fn cmd_complexity(
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::analyze_complexity(root, &cfg, None, path, workspace, min_cc);
     if format == "json" {
-        println!("{}", serde_json::to_string_pretty(&complexity_to_json(&res, top))?);
+        println!("{}", serde_json::to_string(&complexity_to_json(&res, top))?);
     } else {
         print!("{}", format_complexity_markdown(&res, top));
     }
@@ -706,7 +714,7 @@ fn cmd_constants(
     let cfg = GovernanceService::load_config(root)?;
     let res = AuditService::audit_constants(root, &cfg, path, workspace);
     if format == "json" {
-        println!("{}", serde_json::to_string_pretty(&constants_to_json(&res, top))?);
+        println!("{}", serde_json::to_string(&constants_to_json(&res, top))?);
     } else {
         println!(
             "# CodeGuard Constants & Magic Literals ({} ms | indexed {} constants | known: {}, magic: {})\n",

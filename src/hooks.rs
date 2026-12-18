@@ -211,7 +211,7 @@ fn handle_post_edit(
             "reuse_hint": i.reuse_hint
         })).collect::<Vec<_>>()
     });
-    eprintln!("{}", serde_json::to_string_pretty(&payload)?);
+    eprintln!("{}", serde_json::to_string(&payload)?);
 
     let has_blocking = actionable.iter().any(|i| is_blocking_issue(i));
     Ok(if has_blocking { 2 } else { 0 })
@@ -268,7 +268,7 @@ fn handle_post_command(root: &Path, cfg: &CodeguardConfig, client: HookClient) -
             "reuse_hint": i.reuse_hint
         })).collect::<Vec<_>>()
     });
-    eprintln!("{}", serde_json::to_string_pretty(&payload)?);
+    eprintln!("{}", serde_json::to_string(&payload)?);
 
     Ok(if res.has_blocking { 2 } else { 0 })
 }

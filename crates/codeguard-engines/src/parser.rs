@@ -106,3 +106,78 @@ pub fn first_line_sig(node: Node, src: &[u8]) -> String {
     let first = txt.lines().next().unwrap_or("").trim();
     truncate_str(first, 100)
 }
+
+/// Visits every body line `(zero_based_line_idx, line)` inside `<template>...</template>` blocks of a Vue SFC,
+/// including single-line templates (`<template><Comp /></template>`) and closing lines that carry content.
+pub fn for_each_vue_template_line(content: &str, mut f: impl FnMut(usize, &str)) {
+    let mut depth = 0usize;
+    for (idx, line) in content.lines().enumerate() {
+        let opens = line.matches("<template").count();
+        let closes = line.matches("</template>").count();
+        if depth == 0 && opens > 0 {
+            if closes > 0 {
+                f(idx, line);
+            }
+            depth = depth.saturating_add(opens).saturating_sub(closes);
+            continue;
+        }
+        if depth > 0 {
+            depth = depth.saturating_add(opens).saturating_sub(closes);
+            if depth > 0 || closes == 0 || line.trim() != "</template>" {
+                f(idx, line);
+            }
+        }
+    }
+}
+
+/// Returns true when a trimmed source line is a comment-only line, updating `in_block_comment` across lines.
+pub fn is_comment_only_line(
+    trimmed: &str,
+    in_block_comment: &mut bool,
+    hash_is_comment: bool,
+) -> bool {
+    if *in_block_comment {
+        if trimmed.contains("*/") || trimmed.contains("-->") {
+            *in_block_comment = false;
+        }
+        return true;
+    }
+    if trimmed.starts_with("/*") || trimmed.starts_with("<!--") {
+        if !trimmed.contains("*/") && !trimmed.contains("-->") {
+            *in_block_comment = true;
+        }
+        return true;
+    }
+    trimmed.starts_with("//")
+        || (hash_is_comment && trimmed.starts_with('#'))
+        || trimmed.starts_with('*')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vue_template_line_visitor_covers_multiline_singleline_and_closing_content() {
+        let sfc = "<template>\n  <Header />\n  <OrderBadge /></template>\n<script setup>\nconst x = 1\n</script>\n";
+        let mut seen = Vec::new();
+        for_each_vue_template_line(sfc, |idx, line| seen.push((idx + 1, line.trim().to_string())));
+        assert_eq!(
+            seen,
+            vec![
+                (2, "<Header />".to_string()),
+                (3, "<OrderBadge /></template>".to_string()),
+            ]
+        );
+
+        let single = "<template><OrderBadge /></template>\n<script setup></script>\n";
+        let mut single_seen = Vec::new();
+        for_each_vue_template_line(single, |idx, line| {
+            single_seen.push((idx + 1, line.trim().to_string()))
+        });
+        assert_eq!(
+            single_seen,
+            vec![(1, "<template><OrderBadge /></template>".to_string())]
+        );
+    }
+}

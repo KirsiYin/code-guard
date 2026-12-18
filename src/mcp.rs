@@ -1,6 +1,6 @@
 use crate::formatters::{
-    format_compact_llm_json, format_complexity_markdown, format_human_markdown,
-    format_outline_markdown, format_references_markdown,
+    format_compact_llm_json, format_compact_llm_json_with_options, format_complexity_markdown,
+    format_human_markdown, format_outline_markdown, format_references_markdown,
 };
 use anyhow::Result;
 use codeguard_app::audit_service::AuditService;
@@ -110,7 +110,7 @@ Optimal workflow:\n\
 2. On large files (>250 lines), call `codeguard_outline` then `codeguard_read_symbol` (read small files <150 lines directly instead).\n\
 3. Before refactoring or renaming, call `codeguard_references` with `include_enclosing_symbol=true` to get callers and containing functions in one call.\n\
 4. Before creating new files/helpers, call `codeguard_context` (pass `sections` when you only need specific slices; static sections auto-deduplicate within the session) and `codeguard_find_reuse`.\n\
-5. At task end, run `codeguard_final_verify` (`scope='changed'`, `deep=true` for final build/typecheck). Do not call `codeguard_audit_debt` just to verify your diff. Only call `codeguard_promote_rule` when explicitly asked to codify a rule.";
+5. At task end, run `codeguard_final_verify` (`scope='changed'`, `deep=true` for final build/typecheck). Do not call `codeguard_audit_debt` just to verify your diff (for repo debt inspection, `codeguard_audit_debt` defaults to compact `format='json'` returning summary counts + NEW issues only; pass `include_baseline=true` or `format='md'` only when inspecting legacy [BASELINE] debt). Only call `codeguard_promote_rule` when explicitly asked to codify a rule.";
 
 fn read_only_annotations() -> Value {
     json!({
@@ -332,7 +332,7 @@ fn batch_tool_def() -> Value {
                             },
                             "args": {
                                 "type": "object",
-                                "description": "Args per op — outline:{file_path,filter?}; read_symbol:{file_path,symbol_name}; references:{symbol_name,workspace?,limit?,include_enclosing_symbol?}; reuse:{query,kind?,workspace?,limit?}; context:{target_path,sections?,deduplicate?}; check_file:{file_path,include_baseline?,max_issues?}; complexity:{path?,workspace?,top?,min_cc?}; constants:{path?,workspace?,top?}; audit:{path?,workspace?,category?,strict_baseline?,deep?,max_issues?}; final_verify:{scope?,deep?,max_issues?}"
+                                "description": "Args per op — outline:{file_path,filter?}; read_symbol:{file_path,symbol_name}; references:{symbol_name,workspace?,limit?,include_enclosing_symbol?}; reuse:{query,kind?,workspace?,limit?}; context:{target_path,sections?,deduplicate?}; check_file:{file_path,include_baseline?,max_issues?}; complexity:{path?,workspace?,top?,min_cc?}; constants:{path?,workspace?,top?}; audit:{path?,workspace?,category?,strict_baseline?,include_baseline?,deep?,max_issues?}; final_verify:{scope?,deep?,max_issues?}"
                             }
                         },
                         "required": ["op"]
@@ -375,14 +375,15 @@ fn audit_tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "codeguard_audit_debt",
-            "description": "Full repository or subpath technical-debt audit (hardcode, deadcode, duplicates, conventions, security). Use for repo-wide inspection or debt cleanup — prefer `format='json'` for agent analysis, and use `codeguard_final_verify` instead to check your own diff.",
+            "description": "Full repository or subpath technical-debt audit (hardcode, deadcode, duplicates, conventions, security). Use for repo-wide inspection or debt cleanup — defaults to compact `format='json'` (summary counts + NEW actionable_issues only); use `codeguard_final_verify` instead to check your own diff.",
             "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Optional subpath filter (e.g. 'app/backend', 'app/frontend/src/views')" },
                     "category": { "type": "string", "description": "Optional filter (comma-separated supported): all, hardcode, deadcode, duplicate, convention, security" },
-                    "format": { "type": "string", "enum": ["md", "json"], "description": "'md' (default, human readable) or 'json' (compact for agent parsing)" },
+                    "format": { "type": "string", "enum": ["json", "md"], "description": "'json' (default, ~30x smaller — returns summary counts + NEW actionable_issues only unless include_baseline=true) or 'md' (human-readable report including [BASELINE] item listings for legacy debt inspection)" },
+                    "include_baseline": { "type": "boolean", "description": "When format='json', also include [BASELINE] legacy debt items in actionable_issues (default false — returns NEW issues only)" },
                     "strict_baseline": { "type": "boolean", "description": "Fail when resolved stale entries exist in .codeguard/baseline.json (shrink-only debt enforcement, default false)" }
                 }
             }
@@ -494,7 +495,7 @@ fn dispatch_tool(
                 deduplicate,
             };
             let out = ContextService::build_context_with_options(root, &cfg, session, target, &opts)?;
-            Ok(serde_json::to_string_pretty(&out)?)
+            Ok(serde_json::to_string(&out)?)
         }
         "codeguard_batch" => tool_batch(root, &cfg, session, args),
         "codeguard_find_reuse" => tool_find_reuse(root, &cfg, session, args),
@@ -532,7 +533,7 @@ fn tool_batch(
     )?;
     let succeeded = results.iter().filter(|r| r.ok).count();
     let failed = results.len().saturating_sub(succeeded);
-    Ok(serde_json::to_string_pretty(&json!({
+    Ok(serde_json::to_string(&json!({
         "total": results.len(),
         "succeeded": succeeded,
         "failed": failed,
@@ -586,7 +587,7 @@ fn tool_find_reuse(
         workspace,
         limit,
     );
-    Ok(serde_json::to_string_pretty(&reuse_to_json(query, &res, true))?)
+    Ok(serde_json::to_string(&reuse_to_json(query, &res, true))?)
 }
 
 fn tool_check_file(
@@ -601,7 +602,7 @@ fn tool_check_file(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let res = AuditService::check_single_file(root, cfg, Some(session), fp, true, false)?;
-    Ok(serde_json::to_string_pretty(&check_file_to_json(
+    Ok(serde_json::to_string(&check_file_to_json(
         &res,
         include_baseline,
         40,
@@ -629,7 +630,11 @@ fn tool_audit_debt(
 ) -> Result<String> {
     let path = args.get("path").and_then(|v| v.as_str());
     let category = args.get("category").and_then(|v| v.as_str());
-    let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("md");
+    let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("json");
+    let include_baseline = args
+        .get("include_baseline")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let strict_baseline = args
         .get("strict_baseline")
         .and_then(|v| v.as_bool())
@@ -644,10 +649,14 @@ fn tool_audit_debt(
             ..Default::default()
         },
     )?;
-    if format == "json" {
-        Ok(format_compact_llm_json(&report, 60))
-    } else {
+    if format == "md" {
         Ok(format_human_markdown(&report, 20))
+    } else {
+        Ok(format_compact_llm_json_with_options(
+            &report,
+            60,
+            include_baseline,
+        ))
     }
 }
 
@@ -680,7 +689,7 @@ fn tool_promote_rule(
 ) -> Result<String> {
     let new_rule = parse_promote_rule_args(args);
     let res = GovernanceService::promote_rule(root, cfg, session, new_rule)?;
-    Ok(serde_json::to_string_pretty(&json!({
+    Ok(serde_json::to_string(&json!({
         "saved_to": res.saved_to.to_string_lossy(),
         "rule_id": res.rule_id,
         "existing_matches_in_repo": res.existing_matches,
