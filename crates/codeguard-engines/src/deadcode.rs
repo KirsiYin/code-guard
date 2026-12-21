@@ -1,6 +1,6 @@
 use crate::import_graph::ModuleGraph;
 use crate::reuse::SymbolIndex;
-use codeguard_domain::config::{is_test_path, DeadcodeConfig};
+use codeguard_domain::config::{DeadcodeConfig, is_test_path};
 use codeguard_domain::models::{Category, ExternalRefs, Issue, ScannedFile, Severity};
 use codeguard_domain::util::{build_globset, fingerprint, to_kebab_case, truncate_str};
 use globset::GlobSet;
@@ -139,7 +139,9 @@ fn is_root_entrypoint(
     }
     is_builtin_implicit_entrypoint(file)
         || is_externally_referenced(&file.rel_path, external_refs)
-        || entrypoints.map(|ep| ep.is_match(&file.rel_path)).unwrap_or(false)
+        || entrypoints
+            .map(|ep| ep.is_match(&file.rel_path))
+            .unwrap_or(false)
 }
 
 fn supports_import_graph(lang: &str) -> bool {
@@ -161,7 +163,10 @@ fn expand_vue_auto_imports(
     loop {
         let mut newly_added = HashSet::new();
         for f in files {
-            if f.lang != "vue" || reachable.contains(&f.rel_path) || is_deadcode_test_path(&f.rel_path) {
+            if f.lang != "vue"
+                || reachable.contains(&f.rel_path)
+                || is_deadcode_test_path(&f.rel_path)
+            {
                 continue;
             }
             let Some(stem) = Path::new(&f.rel_path).file_stem().and_then(|s| s.to_str()) else {
@@ -194,10 +199,7 @@ fn expand_vue_auto_imports(
     }
 }
 
-fn compute_incoming_count(
-    graph: &ModuleGraph,
-    production_only: bool,
-) -> HashMap<String, usize> {
+fn compute_incoming_count(graph: &ModuleGraph, production_only: bool) -> HashMap<String, usize> {
     let mut incoming: HashMap<String, usize> = HashMap::new();
     for (src, targets) in &graph.edges {
         if production_only && is_deadcode_test_path(src) {
@@ -307,13 +309,36 @@ fn fallback_text_referenced(
     })
 }
 
-fn is_framework_export_exempt(kind: &str, name: &str, lang: &str, check_unused_types: bool) -> bool {
+fn is_framework_export_exempt(
+    kind: &str,
+    name: &str,
+    lang: &str,
+    check_unused_types: bool,
+) -> bool {
     const EXEMPT_KINDS: &[&str] = &["view", "controller"];
     const TYPE_KINDS: &[&str] = &["interface", "type"];
     const EXEMPT_SUFFIXES: &[&str] = &[
-        "Dto", "Request", "Response", "Upsert", "Body", "Payload", "Command", "Query", "Handler",
-        "Options", "Settings", "Migration", "Validator", "Seeder", "Profile", "Hub", "Middleware",
-        "Attribute", "Exception", "Extensions", "Configuration",
+        "Dto",
+        "Request",
+        "Response",
+        "Upsert",
+        "Body",
+        "Payload",
+        "Command",
+        "Query",
+        "Handler",
+        "Options",
+        "Settings",
+        "Migration",
+        "Validator",
+        "Seeder",
+        "Profile",
+        "Hub",
+        "Middleware",
+        "Attribute",
+        "Exception",
+        "Extensions",
+        "Configuration",
     ];
     if EXEMPT_KINDS.contains(&kind) {
         return true;
@@ -393,7 +418,9 @@ fn detect_unused_exports(
             || file_low.ends_with(".d.ts")
             || file_low.contains(".config.")
             || is_externally_referenced(&sym.file, external_refs)
-            || entrypoints.map(|ep| ep.is_match(&sym.file)).unwrap_or(false)
+            || entrypoints
+                .map(|ep| ep.is_match(&sym.file))
+                .unwrap_or(false)
         {
             continue;
         }
@@ -414,8 +441,7 @@ fn detect_unused_exports(
             .unwrap_or(false);
 
         if same_file_used {
-            if cfg.check_unnecessary_exports
-                && matches!(sym.language.as_str(), "ts" | "js" | "py")
+            if cfg.check_unnecessary_exports && matches!(sym.language.as_str(), "ts" | "js" | "py")
             {
                 let fp = fingerprint("builtin.unnecessary-export", &sym.file, &sym.name);
                 issues.push(Issue {
@@ -468,9 +494,25 @@ fn detect_unused_exports(
 
 fn is_implicit_runtime_dep(dep: &str) -> bool {
     const IMPLICIT_DEPS: &[&str] = &[
-        "vue", "react", "react-dom", "next", "nuxt", "vite", "tailwindcss", "postcss",
-        "autoprefixer", "typescript", "core-js", "tslib", "zone.js", "reflect-metadata", "sass",
-        "less", "esbuild", "webpack", "rxjs",
+        "vue",
+        "react",
+        "react-dom",
+        "next",
+        "nuxt",
+        "vite",
+        "tailwindcss",
+        "postcss",
+        "autoprefixer",
+        "typescript",
+        "core-js",
+        "tslib",
+        "zone.js",
+        "reflect-metadata",
+        "sass",
+        "less",
+        "esbuild",
+        "webpack",
+        "rxjs",
     ];
     IMPLICIT_DEPS.contains(&dep)
         || dep.starts_with("@types/")
@@ -484,11 +526,47 @@ fn is_implicit_runtime_dep(dep: &str) -> bool {
 
 fn is_node_builtin_pkg(pkg: &str) -> bool {
     const BUILTINS: &[&str] = &[
-        "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants",
-        "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http",
-        "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process",
-        "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "timers",
-        "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "diagnostics_channel",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "timers",
+        "tls",
+        "trace_events",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
     ];
     BUILTINS.contains(&pkg)
 }
@@ -523,7 +601,10 @@ fn detect_unused_and_unlisted_dependencies(
             }
             let fp = fingerprint("builtin.unused-dependency", &manifest.manifest_path, dep);
             issues.push(Issue {
-                id: format!("builtin.unused-dependency:{}:{}", manifest.manifest_path, dep),
+                id: format!(
+                    "builtin.unused-dependency:{}:{}",
+                    manifest.manifest_path, dep
+                ),
                 rule_id: "builtin.unused-dependency".into(),
                 category: Category::Deadcode,
                 severity: Severity::Warning,
@@ -557,7 +638,10 @@ fn detect_unused_and_unlisted_dependencies(
             for (pkg, sample_file) in unlisted {
                 let fp = fingerprint("builtin.unlisted-dependency", &manifest.manifest_path, pkg);
                 issues.push(Issue {
-                    id: format!("builtin.unlisted-dependency:{}:{}", manifest.manifest_path, pkg),
+                    id: format!(
+                        "builtin.unlisted-dependency:{}:{}",
+                        manifest.manifest_path, pkg
+                    ),
                     rule_id: "builtin.unlisted-dependency".into(),
                     category: Category::Deadcode,
                     severity: Severity::Warning,

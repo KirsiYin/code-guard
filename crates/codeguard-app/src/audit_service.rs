@@ -1,15 +1,15 @@
-use crate::session_cache::{configure_thread_pool, WorkspaceSession};
+use crate::session_cache::{WorkspaceSession, configure_thread_pool};
 use anyhow::Result;
 use codeguard_domain::config::{
-    find_workspace_for_rel_path, is_source_file, is_test_path, lang_from_path,
-    workspace_relative_path, CodeguardConfig,
+    CodeguardConfig, find_workspace_for_rel_path, is_source_file, is_test_path, lang_from_path,
+    workspace_relative_path,
 };
 use codeguard_domain::models::{
     AuditOptions, AuditReport, Issue, ScannedFile, Severity, WorkspaceStats,
 };
-use codeguard_domain::util::{build_globset, is_excluded_build_path, normalize_rel_path, GlobSet};
+use codeguard_domain::util::{GlobSet, build_globset, is_excluded_build_path, normalize_rel_path};
 use codeguard_engines::ast::check_dir_fanout;
-use codeguard_engines::constants::{check_file_constants, ConstantIndex};
+use codeguard_engines::constants::{ConstantIndex, check_file_constants};
 use codeguard_engines::deadcode::detect_deadcode;
 use codeguard_engines::duplicate::detect_duplicates;
 use codeguard_engines::import_graph::ModuleGraph;
@@ -18,7 +18,7 @@ use codeguard_engines::pipeline::{analyze_files_parallel, analyze_single_file};
 use codeguard_engines::ratchet::apply_ratchet;
 use codeguard_engines::reuse::SymbolIndex;
 use codeguard_engines::rules::{
-    compile_rules, contains_test_gaming_directive, has_disallowed_bypass_line, CompiledRule,
+    CompiledRule, compile_rules, contains_test_gaming_directive, has_disallowed_bypass_line,
 };
 use codeguard_engines::templates::{check_file_architecture, check_file_templates};
 use codeguard_infra::baseline_repo::load_baseline;
@@ -90,10 +90,23 @@ impl AuditService {
 
         let mut issues = Vec::new();
         if plan.need_single_file {
-            issues.extend(run_single_file_phase(root, cfg, &all_files, &target_files, &tool_policies)?);
+            issues.extend(run_single_file_phase(
+                root,
+                cfg,
+                &all_files,
+                &target_files,
+                &tool_policies,
+            )?);
             issues.extend(run_dir_fanout_phase(cfg, &all_files, opts, &tool_policies));
         }
-        issues.extend(run_graph_phase(root, cfg, &all_files, opts, &plan, &tool_policies));
+        issues.extend(run_graph_phase(
+            root,
+            cfg,
+            &all_files,
+            opts,
+            &plan,
+            &tool_policies,
+        ));
 
         let duplicates = if plan.need_duplicate {
             let (dups, dup_issues) = run_duplicate_phase(cfg, &all_files, opts, &tool_policies);
@@ -276,13 +289,8 @@ impl AuditService {
             &mut owned_cidx,
         );
 
-        let mut issues = analyze_single_file(
-            &scanned,
-            &eff_cfg,
-            &rules,
-            cidx_ref,
-            include_unused_imports,
-        );
+        let mut issues =
+            analyze_single_file(&scanned, &eff_cfg, &rules, cidx_ref, include_unused_imports);
         if !disabled_rules.is_empty() {
             issues.retain(|i| !disabled_rules.contains(&i.rule_id));
         }
@@ -388,7 +396,8 @@ impl AuditService {
         if let Some(reason) = check_protected_and_bypass(root, cfg, file_path, edit_texts) {
             return PreEditVerdict::Deny(reason);
         }
-        if let Some(reason) = check_pre_write_new_file(root, cfg, file_path, proposed_new_file_content)
+        if let Some(reason) =
+            check_pre_write_new_file(root, cfg, file_path, proposed_new_file_content)
         {
             return PreEditVerdict::Deny(reason);
         }
@@ -440,7 +449,13 @@ impl AuditService {
         let target_files: Vec<_> = all_files
             .iter()
             .filter(|f| {
-                matches_filter(&f.workspace, &f.rel_path, workspace_filter, path_filter, None)
+                matches_filter(
+                    &f.workspace,
+                    &f.rel_path,
+                    workspace_filter,
+                    path_filter,
+                    None,
+                )
             })
             .collect();
 
@@ -496,7 +511,10 @@ fn build_workspace_fast_policies<'a>(
         .collect()
 }
 
-fn summarize_changed_fast(per_file: Vec<(String, Vec<Issue>)>, mode: &str) -> ChangedFastCheckResult {
+fn summarize_changed_fast(
+    per_file: Vec<(String, Vec<Issue>)>,
+    mode: &str,
+) -> ChangedFastCheckResult {
     let checked_files = per_file.len();
     let mut failed_files = Vec::new();
     let mut actionable_issues = Vec::new();
@@ -587,10 +605,7 @@ fn select_dirty_candidates(
     // Newest modified files first so truncation never drops freshly edited files behind older debt.
     items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     items.truncate(max_files.max(1));
-    items
-        .into_iter()
-        .map(|(_, rel, ws)| (rel, ws))
-        .collect()
+    items.into_iter().map(|(_, rel, ws)| (rel, ws)).collect()
 }
 
 fn compute_stale_baseline_count(
@@ -600,10 +615,7 @@ fn compute_stale_baseline_count(
 ) -> usize {
     // Only evaluate stale baseline when the entire repo's files were scanned (no path/workspace/only_files filter).
     // When `--category` is given alone, evaluate staleness strictly within those filtered categories!
-    if opts.path_filter.is_some()
-        || opts.workspace_filter.is_some()
-        || opts.only_files.is_some()
-    {
+    if opts.path_filter.is_some() || opts.workspace_filter.is_some() || opts.only_files.is_some() {
         return 0;
     }
     let Some(b) = baseline else { return 0 };
@@ -751,12 +763,12 @@ fn check_protected_and_bypass(
     let fp = file_path?;
     let rel = normalize_rel_path(root, fp);
 
-    if let Some(protected) = build_globset(&cfg.protected_paths) {
-        if protected.is_match(&rel) {
-            return Some(format!(
-                "BLOCKED by CodeGuard: `{rel}` is a protected governance/rule/baseline file. Ask the human before modifying rules or baselines."
-            ));
-        }
+    if let Some(protected) = build_globset(&cfg.protected_paths)
+        && protected.is_match(&rel)
+    {
+        return Some(format!(
+            "BLOCKED by CodeGuard: `{rel}` is a protected governance/rule/baseline file. Ask the human before modifying rules or baselines."
+        ));
     }
 
     if cfg.rules.enable_anti_bypass && is_source_file(Path::new(fp)) {
@@ -830,18 +842,18 @@ fn check_pre_write_new_file(
         .unwrap_or_else(|| "default".into());
 
     let mut pre_issues = check_file_name(&rel, &ws_name, &cfg.naming);
-    if is_source_file(Path::new(fp)) {
-        if let Some(content) = proposed_new_file_content {
-            let virtual_file = ScannedFile {
-                workspace: ws_name,
-                rel_path: rel.clone(),
-                lang: lang_from_path(Path::new(fp)),
-                content: content.to_string(),
-            };
-            pre_issues.extend(check_file_templates(&virtual_file, &cfg.templates));
-            pre_issues.extend(check_file_architecture(&virtual_file, &cfg.architecture));
-            pre_issues.extend(check_file_symbol_naming(&virtual_file, &cfg.naming));
-        }
+    if is_source_file(Path::new(fp))
+        && let Some(content) = proposed_new_file_content
+    {
+        let virtual_file = ScannedFile {
+            workspace: ws_name,
+            rel_path: rel.clone(),
+            lang: lang_from_path(Path::new(fp)),
+            content: content.to_string(),
+        };
+        pre_issues.extend(check_file_templates(&virtual_file, &cfg.templates));
+        pre_issues.extend(check_file_architecture(&virtual_file, &cfg.architecture));
+        pre_issues.extend(check_file_symbol_naming(&virtual_file, &cfg.naming));
     }
 
     let blocking: Vec<_> = pre_issues
@@ -883,20 +895,23 @@ fn matches_filter(
     path_filter: Option<&str>,
     only_files: Option<&HashSet<String>>,
 ) -> bool {
-    if let Some(ws) = workspace_filter {
-        if !ws.is_empty() && ws != "all" && !workspace.eq_ignore_ascii_case(ws) {
-            return false;
-        }
+    if let Some(ws) = workspace_filter
+        && !ws.is_empty()
+        && ws != "all"
+        && !workspace.eq_ignore_ascii_case(ws)
+    {
+        return false;
     }
-    if let Some(pf) = path_filter {
-        if !pf.is_empty() && !rel_path.contains(pf) {
-            return false;
-        }
+    if let Some(pf) = path_filter
+        && !pf.is_empty()
+        && !rel_path.contains(pf)
+    {
+        return false;
     }
-    if let Some(only) = only_files {
-        if !only.contains(rel_path) {
-            return false;
-        }
+    if let Some(only) = only_files
+        && !only.contains(rel_path)
+    {
+        return false;
     }
     true
 }
@@ -1077,7 +1092,14 @@ fn run_graph_phase(
     let graph = ModuleGraph::build(all_files, &external_refs);
     let mut out = Vec::new();
     if plan.need_deadcode {
-        out.extend(run_deadcode_phase(cfg, all_files, opts, tool_policies, &external_refs, &graph));
+        out.extend(run_deadcode_phase(
+            cfg,
+            all_files,
+            opts,
+            tool_policies,
+            &external_refs,
+            &graph,
+        ));
     }
     if need_cycles {
         out.extend(graph.detect_import_cycles(all_files, opts));
@@ -1113,8 +1135,13 @@ fn run_deadcode_phase(
         }
     }
 
-    let mut dead_issues =
-        detect_deadcode(all_files, &sym_index, &merged_dead, external_refs, Some(graph));
+    let mut dead_issues = detect_deadcode(
+        all_files,
+        &sym_index,
+        &merged_dead,
+        external_refs,
+        Some(graph),
+    );
     dead_issues.retain(|i| {
         let is_disabled = disabled_by_ws
             .get(i.workspace.as_str())

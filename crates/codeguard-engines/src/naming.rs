@@ -20,10 +20,10 @@ pub fn matching_file_naming_rules<'a>(
             if !inc.is_match(rel_path) {
                 return false;
             }
-            if let Some(exc) = build_globset(&r.exclude_paths) {
-                if exc.is_match(rel_path) {
-                    return false;
-                }
+            if let Some(exc) = build_globset(&r.exclude_paths)
+                && exc.is_match(rel_path)
+            {
+                return false;
             }
             true
         })
@@ -54,10 +54,10 @@ pub fn matching_symbol_naming_rules<'a>(
                     return false;
                 }
             }
-            if let Some(exc) = build_globset(&r.exclude_paths) {
-                if exc.is_match(rel_path) {
-                    return false;
-                }
+            if let Some(exc) = build_globset(&r.exclude_paths)
+                && exc.is_match(rel_path)
+            {
+                return false;
             }
             true
         })
@@ -92,12 +92,10 @@ pub fn check_file_name(rel_path: &str, workspace: &str, cfg: &NamingConfig) -> V
                 line: 1,
                 message: format!("{} (file: `{}`)", rule.message, file_name),
                 snippet: Some(file_name.to_string()),
-                reuse_hint: rule.reuse_hint.clone().or_else(|| {
-                    Some(format!(
-                        "Rename file to match pattern `{}`.",
-                        rule.pattern
-                    ))
-                }),
+                reuse_hint: rule
+                    .reuse_hint
+                    .clone()
+                    .or_else(|| Some(format!("Rename file to match pattern `{}`.", rule.pattern))),
                 fingerprint: fp,
                 in_baseline: false,
             });
@@ -174,10 +172,7 @@ pub fn check_file_symbol_naming_with_parsed(
                     workspace: file.workspace.clone(),
                     file: file.rel_path.clone(),
                     line: entry.start_line,
-                    message: format!(
-                        "{} (found {} `{}`)",
-                        rule.message, entry.kind, entry.name
-                    ),
+                    message: format!("{} (found {} `{}`)", rule.message, entry.kind, entry.name),
                     snippet: Some(entry.signature.clone()),
                     reuse_hint: rule.reuse_hint.clone().or_else(|| {
                         Some(format!(

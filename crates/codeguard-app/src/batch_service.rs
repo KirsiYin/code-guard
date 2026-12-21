@@ -4,11 +4,11 @@ use crate::navigation_service::{
     ComplexityReportResult, NavigationService, OutlineResult, ReadSymbolResult, ReuseSearchResult,
 };
 use crate::session_cache::WorkspaceSession;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use codeguard_domain::config::CodeguardConfig;
 use codeguard_domain::models::{AuditOptions, AuditReport, Issue, ReferenceHit};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Instant;
 
@@ -222,8 +222,8 @@ fn op_references(
     let sym = req_str(args, &["symbol_name", "symbol"], "symbol_name")?;
     let ws_filter = opt_str(args, &["workspace"]);
     let limit = opt_usize(args, "limit", 60);
-    let include_enclosing = opt_bool(args, "include_enclosing_symbol", false)
-        || opt_bool(args, "enclosing", false);
+    let include_enclosing =
+        opt_bool(args, "include_enclosing_symbol", false) || opt_bool(args, "enclosing", false);
     let hits = NavigationService::find_references_with_options(
         root,
         cfg,
@@ -245,15 +245,8 @@ fn op_reuse(
     let kind = opt_str(args, &["kind"]);
     let workspace = opt_str(args, &["workspace"]);
     let limit = opt_usize(args, "limit", 15);
-    let res = NavigationService::search_reuse(
-        root,
-        cfg,
-        Some(session),
-        query,
-        kind,
-        workspace,
-        limit,
-    );
+    let res =
+        NavigationService::search_reuse(root, cfg, Some(session), query, kind, workspace, limit);
     Ok(reuse_to_json(query, &res, true))
 }
 
@@ -532,11 +525,10 @@ pub fn audit_report_compact_value_with_options(
                 "snippet": i.snippet,
                 "reuse_hint": i.reuse_hint,
             });
-            if include_baseline {
-                if let Some(obj) = item.as_object_mut() {
+            if include_baseline
+                && let Some(obj) = item.as_object_mut() {
                     obj.insert("in_baseline".into(), json!(i.in_baseline));
                 }
-            }
             item
         }).collect::<Vec<_>>(),
     })

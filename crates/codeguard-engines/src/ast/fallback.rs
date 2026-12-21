@@ -1,4 +1,4 @@
-use crate::parser::{first_line_sig, node_text, ParsedFile};
+use crate::parser::{ParsedFile, first_line_sig, node_text};
 use codeguard_domain::models::{Category, Issue, ScannedFile, Severity};
 use codeguard_domain::util::fingerprint;
 use std::collections::HashSet;
@@ -183,9 +183,8 @@ fn walk_fallbacks(node: Node, in_catch: bool, ctx: &mut FallbackCtx) {
 
 fn has_operator_token(node: Node, src: &[u8], op: &str) -> bool {
     let mut c = node.walk();
-    
-    node
-        .children(&mut c)
+
+    node.children(&mut c)
         .any(|ch| !ch.is_named() && node_text(ch, src).trim() == op)
 }
 

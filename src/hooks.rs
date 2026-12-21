@@ -3,7 +3,7 @@ use anyhow::Result;
 use codeguard_app::audit_service::{AuditService, PreEditVerdict};
 use codeguard_app::governance_service::GovernanceService;
 use codeguard_domain::config::CodeguardConfig;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
@@ -61,28 +61,26 @@ pub fn handle_hook(root: &Path, event: &str, file_arg: Option<&str>, deep: bool)
 }
 
 fn detect_client(val: Option<&Value>) -> HookClient {
-    if let Some(v) = val {
-        if v.get("hookEventName").is_some()
+    if let Some(v) = val
+        && (v.get("hookEventName").is_some()
             || v.get("toolCall").is_some()
-            || v.get("conversationId").is_some()
-        {
-            return HookClient::Antigravity;
-        }
+            || v.get("conversationId").is_some())
+    {
+        return HookClient::Antigravity;
     }
     HookClient::Generic
 }
 
 fn resolve_effective_root(default_root: &Path, val: Option<&Value>) -> PathBuf {
-    if let Some(v) = val {
-        if let Some(ws) = v
+    if let Some(v) = val
+        && let Some(ws) = v
             .pointer("/workspacePaths/0")
             .or_else(|| v.get("cwd"))
             .and_then(|s| s.as_str())
-        {
-            let p = PathBuf::from(ws);
-            if p.is_dir() {
-                return p;
-            }
+    {
+        let p = PathBuf::from(ws);
+        if p.is_dir() {
+            return p;
         }
     }
     default_root.to_path_buf()
@@ -95,22 +93,14 @@ fn handle_pre_edit(
     file_path: Option<&str>,
     stdin_json: Option<&Value>,
 ) -> Result<i32> {
-    let edit_texts = stdin_json
-        .map(collect_hook_edit_texts)
-        .unwrap_or_default();
+    let edit_texts = stdin_json.map(collect_hook_edit_texts).unwrap_or_default();
     let proposed_new_content = stdin_json.and_then(|val| {
         val.pointer("/toolCall/args/Content")
             .or_else(|| val.pointer("/tool_input/content"))
             .and_then(|v| v.as_str())
     });
 
-    match AuditService::validate_pre_edit(
-        root,
-        cfg,
-        file_path,
-        &edit_texts,
-        proposed_new_content,
-    ) {
+    match AuditService::validate_pre_edit(root, cfg, file_path, &edit_texts, proposed_new_content) {
         PreEditVerdict::Deny(msg) => emit_pre_edit_block(client, &msg),
         PreEditVerdict::Allow => {
             if client == HookClient::Antigravity {
@@ -121,6 +111,52 @@ fn handle_pre_edit(
     }
 }
 
+fn emit_empty_hook_ok(client: HookClient) -> Result<i32> {
+    if client == HookClient::Antigravity {
+        println!("{{}}");
+    }
+    Ok(0)
+}
+
+fn format_antigravity_violation_lines(
+    issues: &[&codeguard_domain::models::Issue],
+    include_file: bool,
+    max_lines: usize,
+    overflow_label: &str,
+) -> (String, String) {
+    let lines: Vec<String> = issues
+        .iter()
+        .take(max_lines)
+        .map(|i| {
+            let loc = if include_file {
+                format!("`{}:{}`", i.file, i.line)
+            } else {
+                format!("line {}", i.line)
+            };
+            let hint = i
+                .reuse_hint
+                .as_ref()
+                .map(|h| format!("(Fix: {h})"))
+                .unwrap_or_default();
+            format!(
+                "- [{}] `{}` {loc}: {} {hint}",
+                i.severity.to_string().to_uppercase(),
+                i.rule_id,
+                i.message,
+            )
+        })
+        .collect();
+    let overflow = if issues.len() > max_lines {
+        format!(
+            "\n... and {} more {overflow_label}",
+            issues.len() - max_lines
+        )
+    } else {
+        String::new()
+    };
+    (lines.join("\n"), overflow)
+}
+
 fn handle_post_edit(
     root: &Path,
     cfg: &CodeguardConfig,
@@ -128,23 +164,13 @@ fn handle_post_edit(
     file_path: Option<&str>,
 ) -> Result<i32> {
     let Some(fp) = file_path else {
-        if client == HookClient::Antigravity {
-            println!("{{}}");
-        }
-        return Ok(0);
+        return emit_empty_hook_ok(client);
     };
-
     let Ok(res) = AuditService::check_single_file_fast(root, cfg, fp, false, true) else {
-        if client == HookClient::Antigravity {
-            println!("{{}}");
-        }
-        return Ok(0);
+        return emit_empty_hook_ok(client);
     };
     if res.skipped_non_source {
-        if client == HookClient::Antigravity {
-            println!("{{}}");
-        }
-        return Ok(0);
+        return emit_empty_hook_ok(client);
     }
 
     let actionable: Vec<_> = res
@@ -152,46 +178,18 @@ fn handle_post_edit(
         .iter()
         .filter(|i| !i.in_baseline || res.mode == "strict")
         .collect();
-
     if actionable.is_empty() {
-        if client == HookClient::Antigravity {
-            println!("{{}}");
-        }
-        return Ok(0);
+        return emit_empty_hook_ok(client);
     }
 
     const MAX_HOOK_LINES: usize = 30;
-
-    let raw_lines: Vec<String> = actionable
-        .iter()
-        .map(|i| {
-            format!(
-                "- [{}] `{}` line {}: {} {}",
-                i.severity.to_string().to_uppercase(),
-                i.rule_id,
-                i.line,
-                i.message,
-                i.reuse_hint
-                    .as_ref()
-                    .map(|h| format!("(Fix: {h})"))
-                    .unwrap_or_default()
-            )
-        })
-        .collect();
-    let shown = raw_lines.iter().take(MAX_HOOK_LINES).cloned().collect::<Vec<_>>();
-    let overflow = if raw_lines.len() > MAX_HOOK_LINES {
-        format!("\n... and {} more violation(s)", raw_lines.len() - MAX_HOOK_LINES)
-    } else {
-        String::new()
-    };
-
     if client == HookClient::Antigravity {
+        let (body, overflow) =
+            format_antigravity_violation_lines(&actionable, false, MAX_HOOK_LINES, "violation(s)");
         let notice = format!(
-            "File `{}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{}{}",
+            "File `{}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{body}{overflow}",
             res.file,
-            actionable.len(),
-            shown.join("\n"),
-            overflow
+            actionable.len()
         );
         println!("{}", json!({ "overwriteResult": notice }));
         return Ok(0);
@@ -288,35 +286,12 @@ fn emit_antigravity_post_command(
         println!("{{}}");
         return Ok(0);
     }
-    let lines: Vec<String> = blocking
-        .iter()
-        .take(max_lines)
-        .map(|i| {
-            format!(
-                "- [{}] `{}` `{}:{}`: {} {}",
-                i.severity.to_string().to_uppercase(),
-                i.rule_id,
-                i.file,
-                i.line,
-                i.message,
-                i.reuse_hint
-                    .as_ref()
-                    .map(|h| format!("(Fix: {h})"))
-                    .unwrap_or_default()
-            )
-        })
-        .collect();
-    let overflow = if blocking.len() > max_lines {
-        format!("\n... and {} more blocking violation(s)", blocking.len() - max_lines)
-    } else {
-        String::new()
-    };
+    let (body, overflow) =
+        format_antigravity_violation_lines(&blocking, true, max_lines, "blocking violation(s)");
     let notice = format!(
-        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{}{}",
+        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{body}{overflow}",
         res.failed_files.len(),
-        blocking.len(),
-        lines.join("\n"),
-        overflow
+        blocking.len()
     );
     println!("{}", json!({ "overwriteResult": notice }));
     Ok(0)
@@ -377,7 +352,18 @@ fn is_readonly_shell_command(cmd: &str) -> bool {
         }
         if !matches!(
             sink_bin,
-            "head" | "tail" | "wc" | "grep" | "rg" | "sort" | "uniq" | "cut" | "tr" | "jq" | "less" | "cat"
+            "head"
+                | "tail"
+                | "wc"
+                | "grep"
+                | "rg"
+                | "sort"
+                | "uniq"
+                | "cut"
+                | "tr"
+                | "jq"
+                | "less"
+                | "cat"
         ) {
             return false;
         }
@@ -394,12 +380,19 @@ fn is_readonly_single_segment(seg: &str) -> bool {
 
     match first {
         "ls" | "ll" | "pwd" | "cat" | "head" | "tail" | "less" | "rg" | "grep" | "tree" | "wc"
-        | "which" | "printenv" | "echo" | "printf" | "stat" | "file" | "ps" | "uname" | "whoami"
-        | "date" | "du" | "df" | "codeguard" | "pytest" => true,
+        | "which" | "printenv" | "echo" | "printf" | "stat" | "file" | "ps" | "uname"
+        | "whoami" | "date" | "du" | "df" | "codeguard" | "pytest" => true,
         "find" => !tokens.iter().any(|t| {
             matches!(
                 *t,
-                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fls" | "-fprintf"
+                "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-delete"
+                    | "-fprint"
+                    | "-fls"
+                    | "-fprintf"
             )
         }),
         "fd" => !tokens
@@ -407,17 +400,33 @@ fn is_readonly_single_segment(seg: &str) -> bool {
             .any(|t| matches!(*t, "-x" | "-X" | "--exec" | "--exec-batch")),
         "git" => matches!(
             second,
-            "status" | "diff" | "log" | "show" | "branch" | "rev-parse" | "ls-files" | "grep"
+            "status"
+                | "diff"
+                | "log"
+                | "show"
+                | "branch"
+                | "rev-parse"
+                | "ls-files"
+                | "grep"
                 | "add"
         ),
-        "cargo" => matches!(second, "test" | "clippy" | "check" | "build" | "metadata" | "tree"),
-        "docker" => matches!(second, "ps" | "logs" | "images" | "inspect" | "info" | "version"),
+        "cargo" => matches!(
+            second,
+            "test" | "clippy" | "check" | "build" | "metadata" | "tree"
+        ),
+        "docker" => matches!(
+            second,
+            "ps" | "logs" | "images" | "inspect" | "info" | "version"
+        ),
         "kubectl" => matches!(second, "get" | "describe" | "logs" | "version" | "config"),
         "npm" | "pnpm" | "yarn" => match second {
             "test" | "ls" | "list" => true,
             "run" => {
                 let script = tokens.get(2).copied().unwrap_or("");
-                matches!(script, "test" | "lint" | "check" | "typecheck" | "type-check")
+                matches!(
+                    script,
+                    "test" | "lint" | "check" | "typecheck" | "type-check"
+                )
             }
             _ => false,
         },
@@ -435,23 +444,23 @@ fn handle_final_gate(
     deep: bool,
     stdin_json: Option<&Value>,
 ) -> Result<i32> {
-    if client == HookClient::Antigravity {
-        if let Some(v) = stdin_json {
-            let cont = v
-                .get("continuationActive")
-                .or_else(|| v.get("continuation_active"))
-                .or_else(|| v.get("stop_hook_active"))
-                .and_then(|b| b.as_bool())
-                .unwrap_or(false);
-            let reason = v
-                .get("terminationReason")
-                .or_else(|| v.get("termination_reason"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("NO_TOOL_CALL");
-            if cont || reason != "NO_TOOL_CALL" {
-                println!("{{}}");
-                return Ok(0);
-            }
+    if client == HookClient::Antigravity
+        && let Some(v) = stdin_json
+    {
+        let cont = v
+            .get("continuationActive")
+            .or_else(|| v.get("continuation_active"))
+            .or_else(|| v.get("stop_hook_active"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
+        let reason = v
+            .get("terminationReason")
+            .or_else(|| v.get("termination_reason"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("NO_TOOL_CALL");
+        if cont || reason != "NO_TOOL_CALL" {
+            println!("{{}}");
+            return Ok(0);
         }
     }
 
@@ -528,10 +537,10 @@ fn extract_file_from_hook_json(val: Option<&Value>) -> Option<String> {
         "/tool_input/Path",
         "/tool_input/TargetFile",
     ] {
-        if let Some(s) = v.pointer(ptr).and_then(|x| x.as_str()) {
-            if !s.is_empty() {
-                return Some(s.to_string());
-            }
+        if let Some(s) = v.pointer(ptr).and_then(|x| x.as_str())
+            && !s.is_empty()
+        {
+            return Some(s.to_string());
         }
     }
     None
@@ -550,7 +559,10 @@ fn collect_hook_edit_texts(val: &Value) -> Vec<&str> {
             texts.push(s);
         }
     }
-    if let Some(edits) = val.pointer("/toolCall/args/Edits").and_then(|v| v.as_array()) {
+    if let Some(edits) = val
+        .pointer("/toolCall/args/Edits")
+        .and_then(|v| v.as_array())
+    {
         for e in edits {
             if let Some(s) = e.get("Replacement").and_then(|v| v.as_str()) {
                 texts.push(s);

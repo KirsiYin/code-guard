@@ -1,6 +1,6 @@
 use crate::error::{InfraError, Result};
 use codeguard_domain::config::{
-    find_workspace_for_rel_path, is_source_file, lang_from_path, CodeguardConfig, WorkspaceConfig,
+    CodeguardConfig, WorkspaceConfig, find_workspace_for_rel_path, is_source_file, lang_from_path,
 };
 use codeguard_domain::models::ScannedFile;
 use codeguard_domain::util::{build_globset, is_excluded_build_path};
@@ -82,10 +82,10 @@ pub fn collect_workspace_files(root: &Path, ws: &WorkspaceConfig) -> Vec<Scanned
             continue;
         }
 
-        if let Some(ref ig) = ignore_set {
-            if ig.is_match(&rel_ws) {
-                continue;
-            }
+        if let Some(ref ig) = ignore_set
+            && ig.is_match(&rel_ws)
+        {
+            continue;
         }
         paths.push(p.to_path_buf());
     }

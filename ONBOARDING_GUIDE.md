@@ -6,64 +6,51 @@
 
 ---
 
-## Bước 0 — Cài đặt mới hoàn toàn trên máy trắng (chỉ làm 1 lần/máy)
+## Bước 0 — Cài đặt mới hoàn toàn trên máy trắng (chỉ làm 1 lần/máy, ~2 giây)
 
-### 0.1. Chuẩn bị môi trường theo hệ điều hành
+### 0.1. Cài bản binary dựng sẵn từ GitHub Releases (Khuyến nghị — KHÔNG cần Rust hay C compiler)
 
-Vì `codeguard` biên dịch 7 Tree-sitter C/Rust grammar thành 1 binary duy nhất, máy mới cần có **Git** và **C compiler**:
-
-- **macOS:**
+- **macOS (Apple Silicon & Intel) / Linux (`x86_64` & `aarch64`):**
   ```bash
-  xcode-select --install
+  # Tải bản mới nhất, tự kiểm tra SHA-256 và cài vào ~/.local/bin/codeguard
+  curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash
+
+  # Hoặc chốt đúng 1 phiên bản cụ thể:
+  # curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.2
   ```
-- **Ubuntu / Debian / WSL:**
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
+  ```
+- **Vừa cài binary vừa cắm luôn vào 1 dự án trong 1 lệnh duy nhất:**
   ```bash
-  sudo apt update && sudo apt install -y build-essential git curl
+  curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | \
+    bash -s -- --project /duong/dan/du-an-moi --antigravity --with-git-hook
+
+  # Nếu dự án dùng tiếng Việt i18n + chuẩn hóa Route/RBAC:
+  curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | \
+    bash -s -- --project /duong/dan/du-an-moi --antigravity --with-git-hook \
+    --preset vi-i18n --preset rbac-routes
   ```
-- **Windows:** Cài **Git for Windows** và **Visual Studio Build Tools** (chọn workload *Desktop development with C++*).
-- **Nếu repo GitHub ở chế độ Private:** đăng nhập GitHub trước trên máy mới bằng `gh auth login` (HTTPS) hoặc cấu hình SSH key.
+  *(Hỗ trợ thêm cờ `--cursor` và `--claude` nếu bạn muốn cài luôn config cho Cursor hoặc Claude Code.)*
 
-### 0.2. Cài binary `codeguard` toàn cục vào `~/.cargo/bin/codeguard`
+### 0.2. Build từ mã nguồn (Tùy chọn — chỉ khi cần cho kiến trúc CPU lạ)
 
-Chọn **1 trong 2 cách**:
-
-**Cách A — Tự động hoàn toàn (tự cài Rust qua `rustup` nếu máy chưa có):**
+Cần **Git**, **Rust >= 1.90**, và **C compiler** (`xcode-select --install` trên macOS, `build-essential` trên Ubuntu/Debian, hoặc Visual Studio Build Tools trên Windows):
 ```bash
 git clone https://github.com/KirsiYin/code-guard.git
 cd code-guard
-bash install.sh --install-rust
+bash install.sh --from-source --install-rust
+
+# Hoặc cài trực tiếp qua Cargo:
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.2 --locked --force
 ```
-
-**Cách B — Nếu máy mới đã có sẵn Rust:**
-```bash
-# Cài bản mới nhất trên nhánh main:
-cargo install --git https://github.com/KirsiYin/code-guard.git --force
-
-# Hoặc chốt đúng 1 phiên bản tag cụ thể (ví dụ v0.14.1):
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.1 --force
-```
-
-**Hoặc 1 lệnh duy nhất vừa cài binary vừa cắm luôn vào bất kỳ dự án nào** (từ thư mục vừa clone `code-guard`, tự `init` + cài plugin Antigravity/Cursor/Claude + tạo Git hook + chụp `baseline` Ratchet):
-```bash
-# Cắm vào dự án mới (Antigravity + Git hook + Ratchet Baseline) trong 1 lệnh:
-bash install.sh --skip-build \
-  --project /duong/dan/du-an-moi \
-  --antigravity \
-  --with-git-hook
-
-# Nếu dự án dùng tiếng Việt i18n + chuẩn hóa Route/RBAC:
-bash install.sh --skip-build \
-  --project /duong/dan/du-an-moi \
-  --antigravity --with-git-hook \
-  --preset vi-i18n --preset rbac-routes
-```
-*(Hỗ trợ thêm cờ `--cursor` và `--claude` nếu bạn muốn cài luôn config cho Cursor hoặc Claude Code.)*
 
 ### 0.3. Cấu hình `PATH` & đảm bảo GUI IDE nhận lệnh `codeguard`
 
 ```bash
 # Nếu mở terminal mới gõ `codeguard` báo command not found:
-echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc   # hoặc ~/.bashrc
+echo 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"' >> ~/.zshrc   # hoặc ~/.bashrc
 source ~/.zshrc
 
 # Xác nhận đã cài thành công:
@@ -71,9 +58,9 @@ codeguard --version
 ```
 
 > **Mẹo quan trọng cho macOS / Linux khi dùng GUI IDE (Antigravity / Cursor / VS Code):**
-> Các ứng dụng GUI thường không nạp `~/.zshrc` nên đôi khi không thấy `~/.cargo/bin` trong `PATH`. Tạo 1 symlink vào `/usr/local/bin` để mọi IDE đều chạy được config portable (không cần `--absolute-paths`):
+> Các ứng dụng GUI thường không nạp `~/.zshrc` nên đôi khi không thấy `~/.local/bin` trong `PATH`. Tạo 1 symlink vào `/usr/local/bin` để mọi IDE đều chạy được config portable (không cần `--absolute-paths`):
 > ```bash
-> sudo ln -sf "$HOME/.cargo/bin/codeguard" /usr/local/bin/codeguard
+> sudo ln -sf "$HOME/.local/bin/codeguard" /usr/local/bin/codeguard
 > ```
 
 ---

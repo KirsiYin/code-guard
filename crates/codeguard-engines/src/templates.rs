@@ -6,7 +6,10 @@ use regex::Regex;
 use tree_sitter::Node;
 
 /// Return all template blueprints matching a relative file path (respecting `exclude_paths`).
-pub fn matching_templates<'a>(rel_path: &str, templates: &'a [TemplateRule]) -> Vec<&'a TemplateRule> {
+pub fn matching_templates<'a>(
+    rel_path: &str,
+    templates: &'a [TemplateRule],
+) -> Vec<&'a TemplateRule> {
     templates
         .iter()
         .filter(|t| path_matches_globs(rel_path, &t.match_paths, &t.exclude_paths))
@@ -31,10 +34,10 @@ fn path_matches_globs(rel_path: &str, include: &[String], exclude: &[String]) ->
     if !inc.is_match(rel_path) {
         return false;
     }
-    if let Some(exc) = build_globset(exclude) {
-        if exc.is_match(rel_path) {
-            return false;
-        }
+    if let Some(exc) = build_globset(exclude)
+        && exc.is_match(rel_path)
+    {
+        return false;
     }
     true
 }
@@ -209,7 +212,9 @@ pub fn check_file_architecture_with_parsed(
         for (line_no, imp_text) in &imports {
             let violated = rule.forbid_imports.iter().find(|forbid| {
                 if let Some(pat) = forbid.strip_prefix("re:") {
-                    Regex::new(pat).map(|r| r.is_match(imp_text)).unwrap_or(false)
+                    Regex::new(pat)
+                        .map(|r| r.is_match(imp_text))
+                        .unwrap_or(false)
                 } else {
                     imp_text.contains(forbid.as_str())
                 }
@@ -290,11 +295,7 @@ fn walk_imports(
 
     if is_import_node {
         if let Ok(text) = node.utf8_text(src) {
-            let collapsed = text
-                .lines()
-                .map(|l| l.trim())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let collapsed = text.lines().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
             if !collapsed.is_empty() {
                 out.push((line, collapsed));
             }
@@ -363,21 +364,34 @@ mod tests {
         );
         let issues = check_file_templates(&bad, std::slice::from_ref(&tpl));
         assert_eq!(issues.len(), 3);
-        assert!(issues.iter().any(|i| i.rule_id == "template.api-controller.max-lines"));
-        assert!(issues.iter().any(|i| i.rule_id == "template.api-controller.required"));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "template.api-controller.max-lines")
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "template.api-controller.required")
+        );
         let forb = issues
             .iter()
             .find(|i| i.rule_id == "template.api-controller.forbidden")
             .unwrap();
         assert_eq!(forb.line, 4);
-        assert!(forb
-            .reuse_hint
-            .as_deref()
-            .unwrap_or("")
-            .contains("AuthController.cs"));
+        assert!(
+            forb.reuse_hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("AuthController.cs")
+        );
 
         // Excluded file should produce zero issues
-        let excluded = sample_file("src/Api/Controllers/HealthController.cs", "cs", "class HealthController {}");
+        let excluded = sample_file(
+            "src/Api/Controllers/HealthController.cs",
+            "cs",
+            "class HealthController {}",
+        );
         assert!(check_file_templates(&excluded, &[tpl]).is_empty());
     }
 

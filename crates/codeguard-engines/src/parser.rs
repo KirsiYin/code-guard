@@ -161,7 +161,9 @@ mod tests {
     fn vue_template_line_visitor_covers_multiline_singleline_and_closing_content() {
         let sfc = "<template>\n  <Header />\n  <OrderBadge /></template>\n<script setup>\nconst x = 1\n</script>\n";
         let mut seen = Vec::new();
-        for_each_vue_template_line(sfc, |idx, line| seen.push((idx + 1, line.trim().to_string())));
+        for_each_vue_template_line(sfc, |idx, line| {
+            seen.push((idx + 1, line.trim().to_string()))
+        });
         assert_eq!(
             seen,
             vec![

@@ -14,7 +14,16 @@ fn append_workspace_table(out: &mut String, report: &AuditReport) {
         let dp = w.by_category.get("duplicate").copied().unwrap_or(0);
         out.push_str(&format!(
             "| `{}` | `{}` | {} | {} | {} | {} | {} | {} | **{}** | {} |\n",
-            w.name, w.stack, w.files_scanned, w.errors, w.warnings, hc, dc, dp, w.new_issues, w.baseline_issues
+            w.name,
+            w.stack,
+            w.files_scanned,
+            w.errors,
+            w.warnings,
+            hc,
+            dc,
+            dp,
+            w.new_issues,
+            w.baseline_issues
         ));
     }
     if !report.top_rules.is_empty() {
@@ -74,7 +83,11 @@ pub fn format_human_markdown(report: &AuditReport, max_items_per_cat: usize) -> 
         }
         out.push_str(&format!("\n## {} ({} mục)\n\n", title, items.len()));
         for item in items.iter().take(max_items_per_cat) {
-            let tag = if item.in_baseline { "[BASELINE]" } else { "[NEW]" };
+            let tag = if item.in_baseline {
+                "[BASELINE]"
+            } else {
+                "[NEW]"
+            };
             out.push_str(&format!(
                 "- {} **{}** `{}` `{}:{}` — {}\n",
                 tag,
@@ -117,7 +130,10 @@ pub fn format_compact_llm_json_with_options(
 
 pub fn format_context_markdown(ctx: &Value) -> String {
     let target = ctx.get("target").and_then(|v| v.as_str()).unwrap_or("");
-    let mode = ctx.get("mode").and_then(|v| v.as_str()).unwrap_or("ratchet");
+    let mode = ctx
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ratchet");
     let ws_name = ctx
         .pointer("/workspace/name")
         .and_then(|v| v.as_str())
@@ -132,23 +148,44 @@ pub fn format_context_markdown(ctx: &Value) -> String {
         "- **Workspace:** `{ws_name}` (`{ws_stack}`) | **Mode:** `{mode}`\n"
     ));
 
-    append_ctx_list(&mut md, ctx, "matched_templates", "Matched Templates", usize::MAX, |t| {
-        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
-        format!("- **{name}**: {desc}\n")
-    });
-    append_ctx_list(&mut md, ctx, "architecture_boundaries", "Architecture Boundaries", usize::MAX, |b| {
-        let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let msg = b.get("message").and_then(|v| v.as_str()).unwrap_or("");
-        format!("- `{id}`: {msg}\n")
-    });
-    append_ctx_list(&mut md, ctx, "related_reusable_symbols", "Related Reusable Symbols", usize::MAX, |s| {
-        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let file = s.get("file").and_then(|v| v.as_str()).unwrap_or("");
-        let line = s.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
-        format!("- `{name}` ({kind}) — `{file}:{line}`\n")
-    });
+    append_ctx_list(
+        &mut md,
+        ctx,
+        "matched_templates",
+        "Matched Templates",
+        usize::MAX,
+        |t| {
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            format!("- **{name}**: {desc}\n")
+        },
+    );
+    append_ctx_list(
+        &mut md,
+        ctx,
+        "architecture_boundaries",
+        "Architecture Boundaries",
+        usize::MAX,
+        |b| {
+            let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let msg = b.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            format!("- `{id}`: {msg}\n")
+        },
+    );
+    append_ctx_list(
+        &mut md,
+        ctx,
+        "related_reusable_symbols",
+        "Related Reusable Symbols",
+        usize::MAX,
+        |s| {
+            let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let file = s.get("file").and_then(|v| v.as_str()).unwrap_or("");
+            let line = s.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+            format!("- `{name}` ({kind}) — `{file}:{line}`\n")
+        },
+    );
     append_ctx_list(&mut md, ctx, "active_rules", "Active Rules", 15, |r| {
         let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let sev = r.get("severity").and_then(|v| v.as_str()).unwrap_or("");
@@ -178,7 +215,10 @@ fn append_ctx_list<F: Fn(&Value) -> String>(
         md.push_str(&render(item));
     }
     if items.len() > limit {
-        md.push_str(&format!("- *... and {} more item(s)*\n", items.len() - limit));
+        md.push_str(&format!(
+            "- *... and {} more item(s)*\n",
+            items.len() - limit
+        ));
     }
 }
 

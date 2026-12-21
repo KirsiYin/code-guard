@@ -1,4 +1,4 @@
-use crate::ast::{analyze_file_ast, FileAstAnalysis};
+use crate::ast::{FileAstAnalysis, analyze_file_ast};
 use codeguard_domain::models::{ScannedFile, SymbolInfo};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -65,15 +65,19 @@ impl SymbolIndex {
             .symbols
             .iter()
             .filter(|s| {
-                if let Some(k) = kind {
-                    if !k.is_empty() && k != "all" && !s.kind.eq_ignore_ascii_case(k) {
-                        return false;
-                    }
+                if let Some(k) = kind
+                    && !k.is_empty()
+                    && k != "all"
+                    && !s.kind.eq_ignore_ascii_case(k)
+                {
+                    return false;
                 }
-                if let Some(ws) = workspace {
-                    if !ws.is_empty() && ws != "all" && !s.workspace.eq_ignore_ascii_case(ws) {
-                        return false;
-                    }
+                if let Some(ws) = workspace
+                    && !ws.is_empty()
+                    && ws != "all"
+                    && !s.workspace.eq_ignore_ascii_case(ws)
+                {
+                    return false;
                 }
                 true
             })

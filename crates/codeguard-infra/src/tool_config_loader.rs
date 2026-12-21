@@ -1,5 +1,5 @@
 use crate::entrypoint_harvester::strip_jsonc;
-use crate::error::{create_dir_with_context, write_file_with_context, Result};
+use crate::error::{Result, create_dir_with_context, write_file_with_context};
 use codeguard_domain::config::{CodeguardConfig, WorkspaceConfig};
 use codeguard_domain::models::{InheritedToolPolicy, ToolConfigCache, ToolConfigCacheEntry};
 use regex::Regex;
@@ -47,12 +47,12 @@ pub fn load_workspace_tool_policy(
     let mut policy = InheritedToolPolicy::default();
 
     // 1. Check cached ESLint `--print-config` snapshot if still fresh
-    if let Some(c) = cache {
-        if let Some(entry) = c.workspaces.get(&ws.name) {
-            let current_fp = compute_eslint_config_fingerprint(&ws_dir, root);
-            if !current_fp.is_empty() && current_fp == entry.config_fingerprint {
-                merge_policy(&mut policy, &entry.policy);
-            }
+    if let Some(c) = cache
+        && let Some(entry) = c.workspaces.get(&ws.name)
+    {
+        let current_fp = compute_eslint_config_fingerprint(&ws_dir, root);
+        if !current_fp.is_empty() && current_fp == entry.config_fingerprint {
+            merge_policy(&mut policy, &entry.policy);
         }
     }
 
@@ -159,18 +159,19 @@ pub fn sync_tool_configs(root: &Path, cfg: &CodeguardConfig) -> Result<String> {
         let fp = compute_eslint_config_fingerprint(&ws_dir, root);
         let mut synced_eslint = false;
 
-        if !fp.is_empty() {
-            if let Some(sample) = find_sample_js_ts_file(&ws_dir) {
-                if let Some(pol) = run_eslint_print_config(&ws_dir, &sample) {
-                    cache.workspaces.insert(
-                        ws.name.clone(),
-                        ToolConfigCacheEntry {
-                            config_fingerprint: fp,
-                            policy: pol.clone(),
-                        },
-                    );
-                    synced_eslint = true;
-                    lines.push(format!(
+        if !fp.is_empty()
+            && let Some(sample) = find_sample_js_ts_file(&ws_dir)
+            && let Some(pol) = run_eslint_print_config(&ws_dir, &sample)
+        {
+            cache.workspaces.insert(
+                ws.name.clone(),
+                ToolConfigCacheEntry {
+                    config_fingerprint: fp,
+                    policy: pol.clone(),
+                },
+            );
+            synced_eslint = true;
+            lines.push(format!(
                         "- [{}] Synced resolved ESLint config (max_cc={:?}, max_fn_lines={:?}, max_file_lines={:?}, max_nesting={:?}, max_params={:?})",
                         ws.name,
                         pol.max_cc,
@@ -179,8 +180,6 @@ pub fn sync_tool_configs(root: &Path, cfg: &CodeguardConfig) -> Result<String> {
                         pol.max_nesting,
                         pol.max_params
                     ));
-                }
-            }
         }
 
         if !synced_eslint {
@@ -313,7 +312,11 @@ fn is_valid_eslint_sample_file(path: &Path, name: &str) -> bool {
 
 fn find_sample_js_ts_file(ws_dir: &Path) -> Option<PathBuf> {
     let src = ws_dir.join("src");
-    let start = if src.is_dir() { src } else { ws_dir.to_path_buf() };
+    let start = if src.is_dir() {
+        src
+    } else {
+        ws_dir.to_path_buf()
+    };
     let mut found = None;
     crate::source_loader::walk_files_bounded(
         start,
@@ -394,9 +397,13 @@ fn merge_policy(dst: &mut InheritedToolPolicy, src: &InheritedToolPolicy) {
 
 fn parse_oxlint(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     for fname in [".oxlintrc.json", ".oxlintrc.jsonc", "oxlint.json"] {
-        let Ok(txt) = fs::read_to_string(dir.join(fname)) else { continue };
+        let Ok(txt) = fs::read_to_string(dir.join(fname)) else {
+            continue;
+        };
         let clean = strip_jsonc(&txt);
-        let Ok(val) = serde_json::from_str::<Value>(&clean) else { continue };
+        let Ok(val) = serde_json::from_str::<Value>(&clean) else {
+            continue;
+        };
         push_unique(&mut pol.sources, &fmt_source(prefix, fname));
         if let Some(rules) = val.get("rules").and_then(|r| r.as_object()) {
             extract_eslint_rules_from_json(rules, pol);
@@ -424,11 +431,11 @@ fn parse_eslint_static(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) 
     }
 
     for fname in [".eslintrc.json", ".eslintrc"] {
-        if let Ok(txt) = fs::read_to_string(dir.join(fname)) {
-            if let Ok(val) = serde_json::from_str::<Value>(&strip_jsonc(&txt)) {
-                push_unique(&mut pol.sources, &fmt_source(prefix, fname));
-                apply_eslint_json_root(&val, pol);
-            }
+        if let Ok(txt) = fs::read_to_string(dir.join(fname))
+            && let Ok(val) = serde_json::from_str::<Value>(&strip_jsonc(&txt))
+        {
+            push_unique(&mut pol.sources, &fmt_source(prefix, fname));
+            apply_eslint_json_root(&val, pol);
         }
     }
     for fname in [".eslintrc.yml", ".eslintrc.yaml"] {
@@ -439,13 +446,15 @@ fn parse_eslint_static(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) 
             apply_eslint_json_root(&val, pol);
         }
     }
-    if let Ok(txt) = fs::read_to_string(dir.join("package.json")) {
-        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-            if let Some(ec) = val.get("eslintConfig") {
-                push_unique(&mut pol.sources, &fmt_source(prefix, "package.json#eslintConfig"));
-                apply_eslint_json_root(ec, pol);
-            }
-        }
+    if let Ok(txt) = fs::read_to_string(dir.join("package.json"))
+        && let Ok(val) = serde_json::from_str::<Value>(&txt)
+        && let Some(ec) = val.get("eslintConfig")
+    {
+        push_unique(
+            &mut pol.sources,
+            &fmt_source(prefix, "package.json#eslintConfig"),
+        );
+        apply_eslint_json_root(ec, pol);
     }
     for fname in [
         "eslint.config.mjs",
@@ -653,7 +662,13 @@ fn extract_js_rule_setting(txt: &str, rule_name: &str) -> Option<Option<usize>> 
     let re = Regex::new(&pat).ok()?;
     let cap = re.captures(txt)?;
     let raw = cap.get(1)?.as_str().trim();
-    if raw == "'off'" || raw == "\"off\"" || raw == "0" || raw.starts_with("['off'") || raw.starts_with("[\"off\"") || raw.starts_with("[0") {
+    if raw == "'off'"
+        || raw == "\"off\""
+        || raw == "0"
+        || raw.starts_with("['off'")
+        || raw.starts_with("[\"off\"")
+        || raw.starts_with("[0")
+    {
         return Some(None);
     }
     static MAX_RE: OnceLock<Regex> = OnceLock::new();
@@ -669,8 +684,12 @@ fn extract_js_rule_setting(txt: &str, rule_name: &str) -> Option<Option<usize>> 
 
 fn parse_biome(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     for fname in ["biome.json", "biome.jsonc"] {
-        let Ok(txt) = fs::read_to_string(dir.join(fname)) else { continue };
-        let Ok(val) = serde_json::from_str::<Value>(&strip_jsonc(&txt)) else { continue };
+        let Ok(txt) = fs::read_to_string(dir.join(fname)) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&strip_jsonc(&txt)) else {
+            continue;
+        };
         push_unique(&mut pol.sources, &fmt_source(prefix, fname));
         if let Some(ignores) = val
             .get("files")
@@ -727,10 +746,11 @@ fn parse_jscpd(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     if let Some(n) = val.get("minTokens").and_then(|v| v.as_u64()) {
         pol.dup_min_tokens = pol.dup_min_tokens.or(Some(n as usize));
     }
-    if let Some(m) = val.get("mode").and_then(|v| v.as_str()) {
-        if matches!(m, "strict" | "mild" | "weak") && pol.dup_mode.is_none() {
-            pol.dup_mode = Some(m.to_string());
-        }
+    if let Some(m) = val.get("mode").and_then(|v| v.as_str())
+        && matches!(m, "strict" | "mild" | "weak")
+        && pol.dup_mode.is_none()
+    {
+        pol.dup_mode = Some(m.to_string());
     }
     if let Some(arr) = val.get("ignore").and_then(|v| v.as_array()) {
         for s in arr.iter().filter_map(|v| v.as_str()) {
@@ -742,21 +762,19 @@ fn parse_jscpd(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
 fn parse_knip(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     let mut found: Option<(&str, Value)> = None;
     for fname in ["knip.json", "knip.jsonc"] {
-        if let Ok(txt) = fs::read_to_string(dir.join(fname)) {
-            if let Ok(val) = serde_json::from_str::<Value>(&strip_jsonc(&txt)) {
-                found = Some((fname, val));
-                break;
-            }
+        if let Ok(txt) = fs::read_to_string(dir.join(fname))
+            && let Ok(val) = serde_json::from_str::<Value>(&strip_jsonc(&txt))
+        {
+            found = Some((fname, val));
+            break;
         }
     }
-    if found.is_none() {
-        if let Ok(txt) = fs::read_to_string(dir.join("package.json")) {
-            if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                if let Some(k) = val.get("knip") {
-                    found = Some(("package.json#knip", k.clone()));
-                }
-            }
-        }
+    if found.is_none()
+        && let Ok(txt) = fs::read_to_string(dir.join("package.json"))
+        && let Ok(val) = serde_json::from_str::<Value>(&txt)
+        && let Some(k) = val.get("knip")
+    {
+        found = Some(("package.json#knip", k.clone()));
     }
     let Some((src_name, val)) = found else { return };
     push_unique(&mut pol.sources, &fmt_source(prefix, src_name));
@@ -779,45 +797,46 @@ fn parse_knip(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
 fn parse_toml_int(txt: &str, key: &str) -> Option<usize> {
     let pat = format!(r"(?m)^\s*{}\s*=\s*(\d+)", regex::escape(key));
     let re = Regex::new(&pat).ok()?;
-    re.captures(txt)?
-        .get(1)?
-        .as_str()
-        .parse::<usize>()
-        .ok()
+    re.captures(txt)?.get(1)?.as_str().parse::<usize>().ok()
 }
 
 fn parse_ruff_flake8(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
-    if let Ok(txt) = fs::read_to_string(dir.join("pyproject.toml")) {
-        if txt.contains("[tool.ruff") {
-            push_unique(&mut pol.sources, &fmt_source(prefix, "pyproject.toml(ruff)"));
-            if let Some(n) = parse_toml_int(&txt, "max-complexity") {
-                pol.max_cc = pol.max_cc.or(Some(Some(n)));
-                pol.native_enforces_complexity = true;
-            }
-            if let Some(n) = parse_toml_int(&txt, "max-args") {
-                pol.max_params = pol.max_params.or(Some(Some(n)));
-                pol.native_enforces_complexity = true;
-            }
-            if let Some(n) = parse_toml_int(&txt, "max-statements") {
-                pol.max_fn_lines = pol.max_fn_lines.or(Some(Some(n)));
-                pol.native_enforces_complexity = true;
-            }
+    if let Ok(txt) = fs::read_to_string(dir.join("pyproject.toml"))
+        && txt.contains("[tool.ruff")
+    {
+        push_unique(
+            &mut pol.sources,
+            &fmt_source(prefix, "pyproject.toml(ruff)"),
+        );
+        if let Some(n) = parse_toml_int(&txt, "max-complexity") {
+            pol.max_cc = pol.max_cc.or(Some(Some(n)));
+            pol.native_enforces_complexity = true;
+        }
+        if let Some(n) = parse_toml_int(&txt, "max-args") {
+            pol.max_params = pol.max_params.or(Some(Some(n)));
+            pol.native_enforces_complexity = true;
+        }
+        if let Some(n) = parse_toml_int(&txt, "max-statements") {
+            pol.max_fn_lines = pol.max_fn_lines.or(Some(Some(n)));
+            pol.native_enforces_complexity = true;
         }
     }
     for fname in [".flake8", "setup.cfg"] {
-        if let Ok(txt) = fs::read_to_string(dir.join(fname)) {
-            if let Some(n) = parse_toml_int(&txt, "max-complexity") {
-                push_unique(&mut pol.sources, &fmt_source(prefix, fname));
-                pol.max_cc = pol.max_cc.or(Some(Some(n)));
-                pol.native_enforces_complexity = true;
-            }
+        if let Ok(txt) = fs::read_to_string(dir.join(fname))
+            && let Some(n) = parse_toml_int(&txt, "max-complexity")
+        {
+            push_unique(&mut pol.sources, &fmt_source(prefix, fname));
+            pol.max_cc = pol.max_cc.or(Some(Some(n)));
+            pol.native_enforces_complexity = true;
         }
     }
 }
 
 fn parse_clippy_toml(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     for fname in ["clippy.toml", ".clippy.toml"] {
-        let Ok(txt) = fs::read_to_string(dir.join(fname)) else { continue };
+        let Ok(txt) = fs::read_to_string(dir.join(fname)) else {
+            continue;
+        };
         push_unique(&mut pol.sources, &fmt_source(prefix, fname));
         if let Some(n) = parse_toml_int(&txt, "cognitive-complexity-threshold") {
             pol.max_cc = pol.max_cc.or(Some(Some(n)));
@@ -836,8 +855,12 @@ fn parse_clippy_toml(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
 
 fn parse_golangci_yml(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
     for fname in [".golangci.yml", ".golangci.yaml"] {
-        let Ok(txt) = fs::read_to_string(dir.join(fname)) else { continue };
-        let Ok(val) = yaml_serde::from_str::<Value>(&txt) else { continue };
+        let Ok(txt) = fs::read_to_string(dir.join(fname)) else {
+            continue;
+        };
+        let Ok(val) = yaml_serde::from_str::<Value>(&txt) else {
+            continue;
+        };
         push_unique(&mut pol.sources, &fmt_source(prefix, fname));
         let settings = val.get("linters-settings");
         if let Some(n) = settings
@@ -870,14 +893,19 @@ fn parse_golangci_yml(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
             .and_then(|a| a.as_array())
         {
             for s in skips.iter().filter_map(|v| v.as_str()) {
-                push_unique(&mut pol.ignore_paths, &format!("{}/**", s.trim_end_matches('/')));
+                push_unique(
+                    &mut pol.ignore_paths,
+                    &format!("{}/**", s.trim_end_matches('/')),
+                );
             }
         }
     }
 }
 
 fn parse_editorconfig(dir: &Path, prefix: &str, pol: &mut InheritedToolPolicy) {
-    let Ok(txt) = fs::read_to_string(dir.join(".editorconfig")) else { return };
+    let Ok(txt) = fs::read_to_string(dir.join(".editorconfig")) else {
+        return;
+    };
     let mut found_rule = false;
     for line in txt.lines() {
         let t = line.trim();

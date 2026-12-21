@@ -1,4 +1,4 @@
-use crate::parser::{node_text, ParsedFile};
+use crate::parser::{ParsedFile, node_text};
 use codeguard_domain::models::{OutlineEntry, ScannedFile};
 use codeguard_domain::util::truncate_str;
 use tree_sitter::Node;
@@ -191,10 +191,7 @@ fn compact_signature(node: Node, src: &[u8]) -> String {
     truncate_str(header.trim(), 120)
 }
 
-pub fn read_symbol_slice(
-    file: &ScannedFile,
-    symbol_name: &str,
-) -> Vec<(OutlineEntry, String)> {
+pub fn read_symbol_slice(file: &ScannedFile, symbol_name: &str) -> Vec<(OutlineEntry, String)> {
     let outline = extract_outline(file);
     let target_l = symbol_name.trim().to_lowercase();
     let lines: Vec<&str> = file.content.lines().collect();

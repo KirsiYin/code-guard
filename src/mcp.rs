@@ -5,15 +5,15 @@ use crate::formatters::{
 use anyhow::Result;
 use codeguard_app::audit_service::AuditService;
 use codeguard_app::batch_service::{
-    check_file_to_json, reuse_to_json, BatchService, MAX_MCP_BATCH_REQUESTS,
+    BatchService, MAX_MCP_BATCH_REQUESTS, check_file_to_json, reuse_to_json,
 };
 use codeguard_app::context_service::{ContextOptions, ContextService};
 use codeguard_app::governance_service::GovernanceService;
 use codeguard_app::navigation_service::NavigationService;
-use codeguard_app::session_cache::{configure_mcp_thread_pool, WorkspaceSession};
+use codeguard_app::session_cache::{WorkspaceSession, configure_mcp_thread_pool};
 use codeguard_domain::config::RuleDefinition;
 use codeguard_domain::models::{AuditOptions, Category, Severity};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -494,7 +494,8 @@ fn dispatch_tool(
                 sections,
                 deduplicate,
             };
-            let out = ContextService::build_context_with_options(root, &cfg, session, target, &opts)?;
+            let out =
+                ContextService::build_context_with_options(root, &cfg, session, target, &opts)?;
             Ok(serde_json::to_string(&out)?)
         }
         "codeguard_batch" => tool_batch(root, &cfg, session, args),
@@ -578,15 +579,8 @@ fn tool_find_reuse(
     let kind = args.get("kind").and_then(|v| v.as_str());
     let workspace = args.get("workspace").and_then(|v| v.as_str());
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
-    let res = NavigationService::search_reuse(
-        root,
-        cfg,
-        Some(session),
-        query,
-        kind,
-        workspace,
-        limit,
-    );
+    let res =
+        NavigationService::search_reuse(root, cfg, Some(session), query, kind, workspace, limit);
     Ok(serde_json::to_string(&reuse_to_json(query, &res, true))?)
 }
 
@@ -630,7 +624,10 @@ fn tool_audit_debt(
 ) -> Result<String> {
     let path = args.get("path").and_then(|v| v.as_str());
     let category = args.get("category").and_then(|v| v.as_str());
-    let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("json");
+    let format = args
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("json");
     let include_baseline = args
         .get("include_baseline")
         .and_then(|v| v.as_bool())
@@ -670,14 +667,8 @@ fn tool_complexity(
     let ws_filter = args.get("workspace").and_then(|v| v.as_str());
     let top = args.get("top").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
     let min_cc = args.get("min_cc").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-    let res = NavigationService::analyze_complexity(
-        root,
-        cfg,
-        Some(session),
-        path,
-        ws_filter,
-        min_cc,
-    );
+    let res =
+        NavigationService::analyze_complexity(root, cfg, Some(session), path, ws_filter, min_cc);
     Ok(format_complexity_markdown(&res, top))
 }
 

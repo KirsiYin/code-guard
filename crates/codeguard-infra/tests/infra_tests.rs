@@ -48,39 +48,97 @@ fn config_auto_detect_all_stacks_and_smart_golden_examples() {
 
     // Multi-stack under app/
     fs::create_dir_all(r.join("app/fe/src/views")).unwrap();
-    fs::write(r.join("app/fe/package.json"), r#"{"name":"fe","dependencies":{"vue":"3"},"scripts":{"lint":"eslint ."}}"#).unwrap();
+    fs::write(
+        r.join("app/fe/package.json"),
+        r#"{"name":"fe","dependencies":{"vue":"3"},"scripts":{"lint":"eslint ."}}"#,
+    )
+    .unwrap();
     let vue_lines: String = (0..25).map(|i| format!("const a{i} = {i};\n")).collect();
-    fs::write(r.join("app/fe/src/views/OrdersView.vue"), format!("<template><div/></template>\n<script setup lang=\"ts\">\n{vue_lines}</script>\n")).unwrap();
+    fs::write(
+        r.join("app/fe/src/views/OrdersView.vue"),
+        format!("<template><div/></template>\n<script setup lang=\"ts\">\n{vue_lines}</script>\n"),
+    )
+    .unwrap();
 
     fs::create_dir_all(r.join("app/be/src/Controllers")).unwrap();
     fs::write(r.join("app/be/Demo.sln"), "").unwrap();
     let cs_lines: String = (0..25).map(|i| format!("// line {i}\n")).collect();
-    fs::write(r.join("app/be/src/Controllers/OrdersController.cs"), format!("using System;\n{cs_lines}public class OrdersController {{}}\n")).unwrap();
+    fs::write(
+        r.join("app/be/src/Controllers/OrdersController.cs"),
+        format!("using System;\n{cs_lines}public class OrdersController {{}}\n"),
+    )
+    .unwrap();
 
     fs::create_dir_all(r.join("app/py/src")).unwrap();
     fs::write(r.join("app/py/pyproject.toml"), "[project]\nname='p'\n").unwrap();
-    fs::write(r.join("app/py/src/worker.py"), (0..20).map(|i| format!("x{i} = {i}\n")).collect::<String>()).unwrap();
+    fs::write(
+        r.join("app/py/src/worker.py"),
+        (0..20).map(|i| format!("x{i} = {i}\n")).collect::<String>(),
+    )
+    .unwrap();
 
     fs::create_dir_all(r.join("app/goapp/internal")).unwrap();
     fs::write(r.join("app/goapp/go.mod"), "module demo\n").unwrap();
-    fs::write(r.join("app/goapp/internal/svc.go"), format!("package internal\n{}", (0..20).map(|i| format!("// {i}\n")).collect::<String>())).unwrap();
+    fs::write(
+        r.join("app/goapp/internal/svc.go"),
+        format!(
+            "package internal\n{}",
+            (0..20).map(|i| format!("// {i}\n")).collect::<String>()
+        ),
+    )
+    .unwrap();
 
     fs::create_dir_all(r.join("app/phpapp/app/Services")).unwrap();
     fs::write(r.join("app/phpapp/composer.json"), "{}").unwrap();
-    fs::write(r.join("app/phpapp/app/Services/OrderService.php"), format!("<?php\n{}", (0..20).map(|i| format!("// {i}\n")).collect::<String>())).unwrap();
+    fs::write(
+        r.join("app/phpapp/app/Services/OrderService.php"),
+        format!(
+            "<?php\n{}",
+            (0..20).map(|i| format!("// {i}\n")).collect::<String>()
+        ),
+    )
+    .unwrap();
 
     fs::create_dir_all(r.join("app/rsapp/src")).unwrap();
     fs::write(r.join("app/rsapp/Cargo.toml"), "[package]\nname='r'\n").unwrap();
-    fs::write(r.join("app/rsapp/src/engine.rs"), (0..20).map(|i| format!("// {i}\n")).collect::<String>()).unwrap();
+    fs::write(
+        r.join("app/rsapp/src/engine.rs"),
+        (0..20).map(|i| format!("// {i}\n")).collect::<String>(),
+    )
+    .unwrap();
 
     let cfg = auto_detect(r);
     assert_eq!(cfg.workspaces.len(), 6);
-    assert!(cfg.workspaces.iter().any(|w| w.stack == "ts-vue" && w.golden_examples.contains_key("view")));
-    assert!(cfg.workspaces.iter().any(|w| w.stack == "dotnet" && w.golden_examples.contains_key("controller")));
-    assert!(cfg.workspaces.iter().any(|w| w.stack == "python" && w.golden_examples.contains_key("module")));
-    assert!(cfg.workspaces.iter().any(|w| w.stack == "go" && w.golden_examples.contains_key("package")));
-    assert!(cfg.workspaces.iter().any(|w| w.stack == "php" && w.golden_examples.contains_key("service")));
-    assert!(cfg.workspaces.iter().any(|w| w.stack == "rust" && w.golden_examples.contains_key("module")));
+    assert!(
+        cfg.workspaces
+            .iter()
+            .any(|w| w.stack == "ts-vue" && w.golden_examples.contains_key("view"))
+    );
+    assert!(
+        cfg.workspaces
+            .iter()
+            .any(|w| w.stack == "dotnet" && w.golden_examples.contains_key("controller"))
+    );
+    assert!(
+        cfg.workspaces
+            .iter()
+            .any(|w| w.stack == "python" && w.golden_examples.contains_key("module"))
+    );
+    assert!(
+        cfg.workspaces
+            .iter()
+            .any(|w| w.stack == "go" && w.golden_examples.contains_key("package"))
+    );
+    assert!(
+        cfg.workspaces
+            .iter()
+            .any(|w| w.stack == "php" && w.golden_examples.contains_key("service"))
+    );
+    assert!(
+        cfg.workspaces
+            .iter()
+            .any(|w| w.stack == "rust" && w.golden_examples.contains_key("module"))
+    );
     assert!(!cfg.naming.symbol_rules.is_empty());
 
     // Empty dir falls back to generic workspace
@@ -94,7 +152,11 @@ fn config_auto_detect_all_stacks_and_smart_golden_examples() {
 fn init_writer_portable_and_absolute_and_load_or_detect() {
     let tmp = TempDir::new("init");
     let r = tmp.path();
-    fs::write(r.join("package.json"), r#"{"name":"react-app","dependencies":{"react":"18"}}"#).unwrap();
+    fs::write(
+        r.join("package.json"),
+        r#"{"name":"react-app","dependencies":{"react":"18"}}"#,
+    )
+    .unwrap();
 
     let cfg = auto_detect(r);
     let summary = write_init_artifacts(r, &cfg, true, true, &["all".into()], false).unwrap();
@@ -210,7 +272,11 @@ fn git_client_and_shell_runner_work_end_to_end() {
     let r = tmp.path();
 
     // Init tiny git repo
-    Command::new("git").args(["init"]).current_dir(r).output().unwrap();
+    Command::new("git")
+        .args(["init"])
+        .current_dir(r)
+        .output()
+        .unwrap();
     fs::write(r.join("a.ts"), "export const a = 1;\n").unwrap();
     let changed = git_changed_files(r, false);
     assert!(changed.contains("a.ts"));
@@ -227,7 +293,10 @@ fn git_client_and_shell_runner_work_end_to_end() {
         golden_examples: BTreeMap::new(),
         reuse_roots: vec![],
         standards_docs: vec![],
-        extra_checks: vec!["echo ok".into(), "echo 'TS2322: bad type error' && exit 1".into()],
+        extra_checks: vec![
+            "echo ok".into(),
+            "echo 'TS2322: bad type error' && exit 1".into(),
+        ],
         ignore_paths: vec![],
     }];
 
@@ -328,8 +397,16 @@ fn entrypoint_harvester_reads_docker_compose_ci_and_language_manifests() {
     assert!(refs.referenced_paths.contains("pkg/cli.py"));
     assert!(refs.referenced_paths.contains("src/custom_bin.rs"));
     assert!(refs.referenced_paths.contains("app/helpers.php"));
-    assert!(refs.path_aliases.iter().any(|(k, v)| k == "@/" && v == "web/src/"));
-    assert!(refs.package_manifests.iter().any(|m| m.dependencies.contains(&"axios".to_string())));
+    assert!(
+        refs.path_aliases
+            .iter()
+            .any(|(k, v)| k == "@/" && v == "web/src/")
+    );
+    assert!(
+        refs.package_manifests
+            .iter()
+            .any(|m| m.dependencies.contains(&"axios".to_string()))
+    );
 }
 
 #[test]
@@ -368,7 +445,11 @@ fn tool_config_loader_inherits_multi_language_configs_and_modes() {
         "[tool.ruff.lint.mccabe]\nmax-complexity = 15\n[tool.ruff.lint.pylint]\nmax-args = 8\n",
     )
     .unwrap();
-    fs::write(r.join("rs/Cargo.toml"), "[package]\nname=\"x\"\nversion=\"0.1.0\"\n").unwrap();
+    fs::write(
+        r.join("rs/Cargo.toml"),
+        "[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    )
+    .unwrap();
     fs::write(
         r.join("rs/clippy.toml"),
         "cognitive-complexity-threshold = 22\ntoo-many-lines-threshold = 130\n",
@@ -440,8 +521,18 @@ fn tool_config_loader_inherits_multi_language_configs_and_modes() {
     assert_eq!(eff_sync.duplicate.min_lines, 12);
     assert_eq!(eff_sync.duplicate.min_tokens, 50);
     assert_eq!(eff_sync.duplicate.mode, "strict");
-    assert!(eff_sync.deadcode.entrypoints.contains(&"scripts/custom.ts".to_string()));
-    assert!(eff_sync.deadcode.ignore_deps.contains(&"legacy-pkg".to_string()));
+    assert!(
+        eff_sync
+            .deadcode
+            .entrypoints
+            .contains(&"scripts/custom.ts".to_string())
+    );
+    assert!(
+        eff_sync
+            .deadcode
+            .ignore_deps
+            .contains(&"legacy-pkg".to_string())
+    );
     assert!(disabled.contains(&"js.console-debug-leftover".to_string()));
 
     // Delegate mode turns off CodeGuard complexity & duplicate when native linter enforces them
@@ -463,9 +554,9 @@ fn tool_config_loader_inherits_multi_language_configs_and_modes() {
 
 #[test]
 fn typed_infra_errors_match_cleanly() {
+    use codeguard_infra::InfraError;
     use codeguard_infra::config_repo::load_or_detect;
     use codeguard_infra::source_loader::resolve_safe_path;
-    use codeguard_infra::InfraError;
 
     let tmp = TempDir::new("typed_err");
     let r = tmp.path();
@@ -482,14 +573,19 @@ fn typed_infra_errors_match_cleanly() {
     assert!(matches!(res, Err(InfraError::PathOutsideRoot(_))));
 
     fs::write(r.join(".codeguard.yml"), "version: [invalid: yaml").unwrap();
-    assert!(matches!(load_or_detect(r), Err(InfraError::YamlParse { .. })));
+    assert!(matches!(
+        load_or_detect(r),
+        Err(InfraError::YamlParse { .. })
+    ));
 }
 
 #[test]
 fn v013_oxlint_inheritance_and_pre_push_hook_generation() {
     use codeguard_infra::config_repo::auto_detect;
     use codeguard_infra::init_writer::write_init_artifacts;
-    use codeguard_infra::tool_config_loader::{apply_tool_policy, load_all_workspace_tool_policies};
+    use codeguard_infra::tool_config_loader::{
+        apply_tool_policy, load_all_workspace_tool_policies,
+    };
 
     let tmp = TempDir::new("oxlint_prepush");
     let r = tmp.path();
@@ -530,7 +626,12 @@ fn v013_oxlint_inheritance_and_pre_push_hook_generation() {
     assert_eq!(eff.complexity.max_file_lines, Some(420));
     assert_eq!(eff.complexity.max_nested_callbacks, Some(3));
     assert_eq!(eff.complexity.max_imports, Some(22));
-    assert!(eff.complexity.exclude_paths.iter().any(|p| p == "**/*.generated.*"));
+    assert!(
+        eff.complexity
+            .exclude_paths
+            .iter()
+            .any(|p| p == "**/*.generated.*")
+    );
     assert!(disabled.contains(&"js.console-debug-leftover".to_string()));
 
     let summary = write_init_artifacts(r, &cfg, true, false, &[], false).unwrap();

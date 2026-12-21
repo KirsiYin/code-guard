@@ -1,4 +1,4 @@
-use crate::error::{create_dir_with_context, write_file_with_context, InfraError, Result};
+use crate::error::{InfraError, Result, create_dir_with_context, write_file_with_context};
 use codeguard_domain::config::CodeguardConfig;
 use std::env;
 use std::fs;
@@ -340,8 +340,16 @@ pub fn write_init_artifacts(
 
     write_starter_rules(root, cfg, presets, &mut actions)?;
 
-    let (mcp_json, agy_hooks) = build_mcp_and_agy_configs(root, &bin_cmd, &hook_bin, absolute_paths);
-    write_ide_adapters(root, &bin_cmd, &hook_bin, &mcp_json, &agy_hooks, &mut actions)?;
+    let (mcp_json, agy_hooks) =
+        build_mcp_and_agy_configs(root, &bin_cmd, &hook_bin, absolute_paths);
+    write_ide_adapters(
+        root,
+        &bin_cmd,
+        &hook_bin,
+        &mcp_json,
+        &agy_hooks,
+        &mut actions,
+    )?;
 
     if with_antigravity {
         write_antigravity_plugin(root, &mcp_json, &agy_hooks, &mut actions)?;
@@ -356,7 +364,10 @@ pub fn write_init_artifacts(
     }
     summary.push_str("\nDetected workspaces:\n");
     for w in &cfg.workspaces {
-        summary.push_str(&format!("- {} (stack: {}, root: {})\n", w.name, w.stack, w.root));
+        summary.push_str(&format!(
+            "- {} (stack: {}, root: {})\n",
+            w.name, w.stack, w.root
+        ));
     }
     Ok(summary)
 }

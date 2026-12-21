@@ -9,23 +9,39 @@ Single-binary, plug-and-play **MCP Server + Hook CLI** written in Rust for multi
 - **Brownfield Ratchet Mode (Shrink-Only):** Snapshot existing legacy debt into `.codeguard/baseline.json` so you block **100% of NEW violations**, automatically report resolved stale baseline entries (`--strict-baseline` to enforce shrinking), and generate both `pre-commit` + `pre-push` Git hooks.
 - **Universal Plug-and-Play:** 1 binary → MCP over `stdio` (Cursor, Claude Code, Antigravity, VS Code, Windsurf, Codex CLI) + thin 1-line hook shims.
 
-## Build & Install
+## Install (Prebuilt Binary — Zero Dependencies)
 
-Prerequisites: `git`, Rust, and a C compiler (`xcode-select --install` on macOS, `build-essential` on Ubuntu/Debian, or Visual Studio C++ Build Tools on Windows).
+Prebuilt release binaries are published automatically via GitHub Releases for **macOS (Apple Silicon & Intel)**, **Linux (`x86_64` & `aarch64`)**, and **Windows (`x86_64`)** — **no Rust or C compiler required**.
 
 ```bash
-# 1-command global install (auto-installs Rust if needed)
+# macOS / Linux (installs to ~/.local/bin/codeguard and verifies SHA-256)
+curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash
+
+# Pin a specific release tag:
+curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.2
+
+# macOS/Linux GUI IDE tip (if Antigravity/Cursor doesn't inherit ~/.local/bin in PATH):
+# sudo ln -sf "$HOME/.local/bin/codeguard" /usr/local/bin/codeguard
+```
+
+```powershell
+# Windows (PowerShell — installs to %LOCALAPPDATA%\Programs\codeguard\bin and updates User PATH)
+irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
+```
+
+<details>
+<summary>Build from source (optional — requires Rust >= 1.90 + C compiler)</summary>
+
+```bash
 git clone https://github.com/KirsiYin/code-guard.git
 cd code-guard
-bash install.sh --install-rust
+bash install.sh --from-source --install-rust
 
-# Or install/upgrade directly via Cargo (local or GitHub URL)
-cargo install --path .
-# cargo install --git https://github.com/KirsiYin/code-guard.git --force
-
-# macOS/Linux GUI IDE tip (if Antigravity/Cursor doesn't inherit ~/.cargo/bin in PATH):
-# sudo ln -sf "$HOME/.cargo/bin/codeguard" /usr/local/bin/codeguard
+# Or via Cargo directly:
+cargo install --git https://github.com/KirsiYin/code-guard.git --locked --force
 ```
+
+</details>
 
 > 📖 **Full step-by-step fresh-machine install, project onboarding, AI prompt template & troubleshooting:** see [ONBOARDING_GUIDE.md](./ONBOARDING_GUIDE.md).
 

@@ -7,13 +7,13 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codeguard_app::audit_service::AuditService;
 use codeguard_app::batch_service::{
-    complexity_to_json, constants_to_json, outline_to_json, read_symbol_to_json,
-    references_to_json, reuse_to_json, BatchRequest, BatchResponse, BatchService,
+    BatchRequest, BatchResponse, BatchService, complexity_to_json, constants_to_json,
+    outline_to_json, read_symbol_to_json, references_to_json, reuse_to_json,
 };
 use codeguard_app::context_service::{ContextOptions, ContextService};
 use codeguard_app::governance_service::GovernanceService;
 use codeguard_app::navigation_service::NavigationService;
-use codeguard_app::session_cache::{configure_thread_pool, WorkspaceSession};
+use codeguard_app::session_cache::{WorkspaceSession, configure_thread_pool};
 use codeguard_domain::models::AuditOptions;
 use codeguard_domain::util::normalize_rel_path;
 use std::collections::HashSet;
@@ -282,7 +282,13 @@ fn dispatch_command(root: &Path, command: Commands) -> Result<ExitCode> {
         } => {
             println!(
                 "{}",
-                GovernanceService::init(root, with_git_hook, antigravity, &presets, absolute_paths)?
+                GovernanceService::init(
+                    root,
+                    with_git_hook,
+                    antigravity,
+                    &presets,
+                    absolute_paths
+                )?
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -337,7 +343,14 @@ fn dispatch_query_command(root: &Path, command: Commands) -> Result<ExitCode> {
             workspace,
             limit,
             format,
-        } => cmd_reuse(root, &query, kind.as_deref(), workspace.as_deref(), limit, &format),
+        } => cmd_reuse(
+            root,
+            &query,
+            kind.as_deref(),
+            workspace.as_deref(),
+            limit,
+            &format,
+        ),
         Commands::Outline {
             file,
             filter,
@@ -354,7 +367,14 @@ fn dispatch_query_command(root: &Path, command: Commands) -> Result<ExitCode> {
             limit,
             enclosing,
             format,
-        } => cmd_refs(root, &symbol, workspace.as_deref(), limit, enclosing, &format),
+        } => cmd_refs(
+            root,
+            &symbol,
+            workspace.as_deref(),
+            limit,
+            enclosing,
+            &format,
+        ),
         Commands::Context {
             target,
             sections,
@@ -372,7 +392,14 @@ fn dispatch_query_command(root: &Path, command: Commands) -> Result<ExitCode> {
             top,
             min_cc,
             format,
-        } => cmd_complexity(root, path.as_deref(), workspace.as_deref(), top, min_cc, &format),
+        } => cmd_complexity(
+            root,
+            path.as_deref(),
+            workspace.as_deref(),
+            top,
+            min_cc,
+            &format,
+        ),
         Commands::Constants {
             path,
             workspace,
@@ -468,7 +495,10 @@ fn cmd_reuse(
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::search_reuse(root, &cfg, None, query, kind, workspace, limit);
     if format == "json" {
-        println!("{}", serde_json::to_string(&reuse_to_json(query, &res, false))?);
+        println!(
+            "{}",
+            serde_json::to_string(&reuse_to_json(query, &res, false))?
+        );
         return Ok(ExitCode::SUCCESS);
     }
     println!(
@@ -501,7 +531,10 @@ fn cmd_read(root: &Path, file: &str, symbol: &str, format: &str) -> Result<ExitC
     let cfg = GovernanceService::load_config(root)?;
     let res = NavigationService::read_symbol(root, &cfg, file, symbol)?;
     if format == "json" {
-        println!("{}", serde_json::to_string(&read_symbol_to_json(symbol, &res))?);
+        println!(
+            "{}",
+            serde_json::to_string(&read_symbol_to_json(symbol, &res))?
+        );
         return Ok(ExitCode::SUCCESS);
     }
     if res.slices.is_empty() {
@@ -527,15 +560,13 @@ fn cmd_refs(
 ) -> Result<ExitCode> {
     let cfg = GovernanceService::load_config(root)?;
     let hits = NavigationService::find_references_with_options(
-        root,
-        &cfg,
-        None,
-        symbol,
-        workspace,
-        enclosing,
+        root, &cfg, None, symbol, workspace, enclosing,
     )?;
     if format == "json" {
-        println!("{}", serde_json::to_string(&references_to_json(symbol, &hits, limit))?);
+        println!(
+            "{}",
+            serde_json::to_string(&references_to_json(symbol, &hits, limit))?
+        );
         return Ok(ExitCode::SUCCESS);
     }
     println!("Found {} AST references for `{symbol}`:\n", hits.len());
@@ -721,7 +752,10 @@ fn cmd_constants(
             res.duration_ms, res.indexed_constants, res.known_count, res.magic_count
         );
         for i in res.issues.iter().take(top) {
-            println!("- `[{}]` `{}:{}` — {}", i.rule_id, i.file, i.line, i.message);
+            println!(
+                "- `[{}]` `{}:{}` — {}",
+                i.rule_id, i.file, i.line, i.message
+            );
             if let Some(ref h) = i.reuse_hint {
                 println!("  - Hint: {h}");
             }

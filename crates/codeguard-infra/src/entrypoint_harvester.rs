@@ -26,12 +26,16 @@ fn py_module_regex() -> &'static Regex {
 
 fn go_run_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bgo\s+(?:run|build)\s+(?:-[^\s]+\s+)*(\.?/?[a-zA-Z0-9_./\-]+)").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"\bgo\s+(?:run|build)\s+(?:-[^\s]+\s+)*(\.?/?[a-zA-Z0-9_./\-]+)").unwrap()
+    })
 }
 
 fn pyproject_script_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"=\s*["']([a-zA-Z_][a-zA-Z0-9_.]*):[a-zA-Z_][a-zA-Z0-9_]*["']"#).unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r#"=\s*["']([a-zA-Z_][a-zA-Z0-9_.]*):[a-zA-Z_][a-zA-Z0-9_]*["']"#).unwrap()
+    })
 }
 
 fn cargo_path_regex() -> &'static Regex {
@@ -97,10 +101,10 @@ pub fn harvest_external_refs(root: &Path, cfg: &CodeguardConfig) -> ExternalRefs
             if let Ok(text) = fs::read_to_string(p) {
                 harvest_composer_json(&text, dir_rel, &mut out.referenced_paths);
             }
-        } else if is_infra_or_script_file(&rel, name) {
-            if let Ok(text) = fs::read_to_string(p) {
-                harvest_text_references(&text, dir_rel, &mut out.referenced_paths);
-            }
+        } else if is_infra_or_script_file(&rel, name)
+            && let Ok(text) = fs::read_to_string(p)
+        {
+            harvest_text_references(&text, dir_rel, &mut out.referenced_paths);
         }
     }
 
@@ -169,17 +173,17 @@ fn record_ref_path(raw: &str, dir_rel: &str, refs: &mut HashSet<String>) {
 
     // Map compiled output references (e.g. `dist/worker.js` or `build/cron.mjs`) back to source files
     for build_prefix in ["dist/", "build/", "out/", ".output/"] {
-        if let Some(rest) = cleaned.strip_prefix(build_prefix) {
-            if let Some(stem) = rest.rsplit_once('.').map(|(s, _)| s) {
-                for ext in ["ts", "tsx", "mts", "js", "mjs", "cjs"] {
-                    let src_rel = format!("src/{stem}.{ext}");
-                    let plain_rel = format!("{stem}.{ext}");
-                    refs.insert(src_rel.clone());
-                    refs.insert(plain_rel.clone());
-                    if !dir_rel.is_empty() {
-                        refs.insert(format!("{}/{}", dir_rel.trim_end_matches('/'), src_rel));
-                        refs.insert(format!("{}/{}", dir_rel.trim_end_matches('/'), plain_rel));
-                    }
+        if let Some(rest) = cleaned.strip_prefix(build_prefix)
+            && let Some(stem) = rest.rsplit_once('.').map(|(s, _)| s)
+        {
+            for ext in ["ts", "tsx", "mts", "js", "mjs", "cjs"] {
+                let src_rel = format!("src/{stem}.{ext}");
+                let plain_rel = format!("{stem}.{ext}");
+                refs.insert(src_rel.clone());
+                refs.insert(plain_rel.clone());
+                if !dir_rel.is_empty() {
+                    refs.insert(format!("{}/{}", dir_rel.trim_end_matches('/'), src_rel));
+                    refs.insert(format!("{}/{}", dir_rel.trim_end_matches('/'), plain_rel));
                 }
             }
         }
@@ -205,7 +209,11 @@ fn harvest_text_references(text: &str, dir_rel: &str, refs: &mut HashSet<String>
             if p.ends_with(".go") {
                 record_ref_path(p, dir_rel, refs);
             } else {
-                record_ref_path(&format!("{}/main.go", p.trim_end_matches('/')), dir_rel, refs);
+                record_ref_path(
+                    &format!("{}/main.go", p.trim_end_matches('/')),
+                    dir_rel,
+                    refs,
+                );
             }
         }
     }
@@ -335,9 +343,7 @@ fn harvest_tsconfig_aliases(text: &str, dir_rel: &str, out: &mut ExternalRefs) {
             continue;
         };
         let prefix = alias_key.trim_end_matches('*').to_string();
-        let target_clean = first_target
-            .trim_end_matches('*')
-            .trim_start_matches("./");
+        let target_clean = first_target.trim_end_matches('*').trim_start_matches("./");
         let combined = join_rel_parts(dir_rel, base_url, target_clean);
         if !prefix.is_empty() && !combined.is_empty() {
             let pair = (prefix, combined);

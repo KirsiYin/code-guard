@@ -14,5 +14,5 @@ pub use hygiene::{check_file_hygiene, check_file_hygiene_with_parsed};
 pub use outline::{extract_outline, extract_outline_with_parsed, read_symbol_slice};
 pub use references::{find_ast_references_in_file, find_ast_references_in_file_with_options};
 pub use symbols::{
-    analyze_file_ast, analyze_file_ast_with_parsed, FileAstAnalysis, ImportBinding, LocalDecl,
+    FileAstAnalysis, ImportBinding, LocalDecl, analyze_file_ast, analyze_file_ast_with_parsed,
 };

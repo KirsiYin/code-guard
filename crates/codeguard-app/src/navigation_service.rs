@@ -56,8 +56,7 @@ impl NavigationService {
             let fl = f.to_lowercase();
             if !fl.is_empty() {
                 entries.retain(|e| {
-                    e.name.to_lowercase().contains(&fl)
-                        || e.signature.to_lowercase().contains(&fl)
+                    e.name.to_lowercase().contains(&fl) || e.signature.to_lowercase().contains(&fl)
                 });
             }
         }
@@ -194,15 +193,18 @@ impl NavigationService {
         let target_files: Vec<&ScannedFile> = files
             .iter()
             .filter(|f| {
-                if let Some(w) = workspace_filter {
-                    if !w.is_empty() && w != "all" && !f.workspace.eq_ignore_ascii_case(w) {
-                        return false;
-                    }
+                if let Some(w) = workspace_filter
+                    && !w.is_empty()
+                    && w != "all"
+                    && !f.workspace.eq_ignore_ascii_case(w)
+                {
+                    return false;
                 }
-                if let Some(p) = path_filter {
-                    if !p.is_empty() && !f.rel_path.contains(p) {
-                        return false;
-                    }
+                if let Some(p) = path_filter
+                    && !p.is_empty()
+                    && !f.rel_path.contains(p)
+                {
+                    return false;
                 }
                 true
             })

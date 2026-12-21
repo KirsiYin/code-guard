@@ -99,10 +99,7 @@ pub fn compile_rules(cfg: &CodeguardConfig, custom_defs: Vec<RuleDefinition>) ->
     let mut compiled = Vec::new();
     for def in defs {
         if let Ok(regex) = Regex::new(&def.pattern) {
-            let not_regex = def
-                .not_pattern
-                .as_ref()
-                .and_then(|p| Regex::new(p).ok());
+            let not_regex = def.not_pattern.as_ref().and_then(|p| Regex::new(p).ok());
             let include = build_globset(&def.include_paths);
             let exclude = build_globset(&def.exclude_paths);
             compiled.push(CompiledRule {
@@ -197,15 +194,15 @@ fn rule_applies_to_file(rule: &CompiledRule, file: &ScannedFile) -> bool {
     if !lang_ok {
         return false;
     }
-    if let Some(ref inc) = rule.include {
-        if !inc.is_match(&file.rel_path) {
-            return false;
-        }
+    if let Some(ref inc) = rule.include
+        && !inc.is_match(&file.rel_path)
+    {
+        return false;
     }
-    if let Some(ref exc) = rule.exclude {
-        if exc.is_match(&file.rel_path) {
-            return false;
-        }
+    if let Some(ref exc) = rule.exclude
+        && exc.is_match(&file.rel_path)
+    {
+        return false;
     }
     true
 }
@@ -223,10 +220,7 @@ fn compute_vue_sections(content: &str) -> Vec<String> {
             current = "style".to_string();
         }
         out.push(current.clone());
-        if t.starts_with("</template>")
-            || t.starts_with("</script>")
-            || t.starts_with("</style>")
-        {
+        if t.starts_with("</template>") || t.starts_with("</script>") || t.starts_with("</style>") {
             current = "none".to_string();
         }
     }
@@ -252,10 +246,15 @@ fn strip_trailing_line_comment(line: &str) -> &str {
             in_double = !in_double;
         } else if b == b'`' && !in_single && !in_double {
             in_backtick = !in_backtick;
-        } else if !in_single && !in_double && !in_backtick
-            && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                return &line[..i];
-            }
+        } else if !in_single
+            && !in_double
+            && !in_backtick
+            && b == b'/'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'/'
+        {
+            return &line[..i];
+        }
         i += 1;
     }
     line
@@ -278,10 +277,10 @@ pub fn has_disallowed_bypass_line(text: &str, allow_re: Option<&regex::Regex>) -
         if !contains_bypass_directive(line) {
             return false;
         }
-        if let Some(re) = allow_re {
-            if re.is_match(line) {
-                return false;
-            }
+        if let Some(re) = allow_re
+            && re.is_match(line)
+        {
+            return false;
         }
         true
     })
@@ -297,4 +296,3 @@ pub fn contains_bypass_directive(s: &str) -> bool {
     ];
     patterns.iter().any(|p| s.contains(p))
 }
-

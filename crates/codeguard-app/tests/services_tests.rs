@@ -25,7 +25,11 @@ impl TempRepo {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Command::new("git").args(["init"]).current_dir(&dir).output().unwrap();
+        Command::new("git")
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
         Self(dir)
     }
     fn path(&self) -> &PathBuf {
@@ -44,7 +48,11 @@ fn seed_sample_repo(r: &Path) {
     fs::create_dir_all(r.join("src/Constants")).unwrap();
     fs::create_dir_all(r.join("src/Domain")).unwrap();
 
-    fs::write(r.join("Demo.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>\n").unwrap();
+    fs::write(
+        r.join("Demo.csproj"),
+        "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>\n",
+    )
+    .unwrap();
     fs::write(
         r.join("src/Constants/StatusCodes.cs"),
         "namespace Demo.Constants;\npublic static class StatusCodes {\n    public const string APPROVED = \"APPROVED\";\n    public const string DRAFT = \"DRAFT\";\n}\n",
@@ -125,18 +133,24 @@ fn governance_audit_context_and_navigation_services_end_to_end() {
     )
     .unwrap();
     assert_eq!(ctx["matched_templates"].as_array().unwrap().len(), 1);
-    assert!(!ctx["matched_templates"][0]["golden_template"]["outline"]
-        .as_array()
-        .unwrap().is_empty());
-    assert!(ctx["related_reusable_symbols"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s["name"] == "OrderService"));
+    assert!(
+        !ctx["matched_templates"][0]["golden_template"]["outline"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ctx["related_reusable_symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "OrderService")
+    );
     assert!(ctx["indexed_constants_count"].as_u64().unwrap() >= 2);
 
     // 3. NavigationService (outline, read_symbol, refs, reuse, complexity)
-    let out = NavigationService::outline(r, &cfg, "src/Application/Services/OrderService.cs", None).unwrap();
+    let out = NavigationService::outline(r, &cfg, "src/Application/Services/OrderService.cs", None)
+        .unwrap();
     assert!(out.entries.iter().any(|e| e.name == "IsApproved"));
 
     let slice = NavigationService::read_symbol(
@@ -148,10 +162,13 @@ fn governance_audit_context_and_navigation_services_end_to_end() {
     .unwrap();
     assert_eq!(slice.slices.len(), 1);
 
-    let refs = NavigationService::find_references(r, &cfg, Some(&mut session), "OrderService", None).unwrap();
+    let refs =
+        NavigationService::find_references(r, &cfg, Some(&mut session), "OrderService", None)
+            .unwrap();
     assert!(!refs.is_empty());
 
-    let reuse = NavigationService::search_reuse(r, &cfg, Some(&mut session), "Order", None, None, 10);
+    let reuse =
+        NavigationService::search_reuse(r, &cfg, Some(&mut session), "Order", None, None, 10);
     assert!(reuse.matches.iter().any(|s| s.name == "OrderService"));
 
     let cc = NavigationService::analyze_complexity(r, &cfg, Some(&mut session), None, None, 1);
@@ -170,7 +187,11 @@ fn governance_audit_context_and_navigation_services_end_to_end() {
         false,
     )
     .unwrap();
-    assert!(sf.issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"));
+    assert!(
+        sf.issues
+            .iter()
+            .any(|i| i.rule_id == "ast.known-constant-literal")
+    );
 
     // Snapshot baseline then re-check -> ratchet passes!
     let snap = GovernanceService::snapshot_baseline(r).unwrap();
@@ -254,13 +275,21 @@ fn multi_workspace_tool_policies_stay_isolated_in_deadcode_and_duplicate() {
 
     // Workspace 1 (fe): has unused import AND its own .jscpd.json (high minLines=50)
     fs::write(r.join("fe/package.json"), r#"{"name":"fe"}"#).unwrap();
-    fs::write(r.join("fe/.jscpd.json"), r#"{"minLines": 50, "minTokens": 200}"#).unwrap();
+    fs::write(
+        r.join("fe/.jscpd.json"),
+        r#"{"minLines": 50, "minTokens": 200}"#,
+    )
+    .unwrap();
     fs::write(
         r.join("fe/src/main.ts"),
         "import { unusedThing } from './helper';\nexport const ok = 1;\n",
     )
     .unwrap();
-    fs::write(r.join("fe/src/helper.ts"), "export const unusedThing = 2;\n").unwrap();
+    fs::write(
+        r.join("fe/src/helper.ts"),
+        "export const unusedThing = 2;\n",
+    )
+    .unwrap();
 
     // Workspace 2 (be): disables ast.unused-import via .editorconfig IDE0005=none
     fs::write(r.join("be/Demo.csproj"), "<Project />").unwrap();
@@ -269,7 +298,11 @@ fn multi_workspace_tool_policies_stay_isolated_in_deadcode_and_duplicate() {
         "[*.cs]\ndotnet_diagnostic.IDE0005.severity = none\n",
     )
     .unwrap();
-    fs::write(r.join("be/Program.cs"), "public class Program { static void Main() {} }\n").unwrap();
+    fs::write(
+        r.join("be/Program.cs"),
+        "public class Program { static void Main() {} }\n",
+    )
+    .unwrap();
 
     let mut cfg = GovernanceService::load_config(r).unwrap();
     cfg.workspaces = vec![
@@ -319,7 +352,11 @@ fn v013_stale_baseline_shrink_check_and_multi_category_filter() {
     let tmp = TempRepo::new("stale_baseline");
     let r = tmp.path();
     fs::create_dir_all(r.join("src")).unwrap();
-    fs::write(r.join("package.json"), r#"{"name":"demo","dependencies":{"vue":"^3.4.0"}}"#).unwrap();
+    fs::write(
+        r.join("package.json"),
+        r#"{"name":"demo","dependencies":{"vue":"^3.4.0"}}"#,
+    )
+    .unwrap();
     // Create an issue (swallowed error) + orphan file
     fs::write(
         r.join("src/main.ts"),
@@ -343,7 +380,10 @@ fn v013_stale_baseline_shrink_check_and_multi_category_filter() {
         rep_normal.stale_baseline_count >= 1,
         "resolved baseline entry must be detected as stale"
     );
-    assert!(rep_normal.passed, "normal mode warns without failing on stale baseline");
+    assert!(
+        rep_normal.passed,
+        "normal mode warns without failing on stale baseline"
+    );
 
     let rep_strict = AuditService::audit_repo(
         r,
@@ -369,11 +409,18 @@ fn v013_stale_baseline_shrink_check_and_multi_category_filter() {
         },
     )
     .unwrap();
-    assert!(rep_multi.issues.iter().any(|i| i.category == Category::Deadcode));
-    assert!(rep_multi
-        .issues
-        .iter()
-        .all(|i| matches!(i.category, Category::Deadcode | Category::Duplicate)));
+    assert!(
+        rep_multi
+            .issues
+            .iter()
+            .any(|i| i.category == Category::Deadcode)
+    );
+    assert!(
+        rep_multi
+            .issues
+            .iter()
+            .all(|i| matches!(i.category, Category::Deadcode | Category::Duplicate))
+    );
 
     // C4 regression: --category deadcode,duplicate --strict-baseline detects stale deadcode entry!
     fs::remove_file(r.join("src/orphan.ts")).unwrap();
@@ -411,10 +458,17 @@ fn v0131_workspace_session_lifecycle_drop_analyses_and_idle_eviction() {
     let mut sess = WorkspaceSession::new();
     sess.ensure_fresh(r, &cfg);
     assert!(sess.total_files >= 3);
-    assert_eq!(sess.cached_files_len(), 0, "ensure_fresh must not hold raw file buffers in RAM");
+    assert_eq!(
+        sess.cached_files_len(),
+        0,
+        "ensure_fresh must not hold raw file buffers in RAM"
+    );
     let sym_idx = sess.sym_index.as_ref().expect("sym_index populated");
     assert!(!sym_idx.symbols.is_empty());
-    assert!(sym_idx.analyses.is_empty(), "analyses must be dropped in WorkspaceSession");
+    assert!(
+        sym_idx.analyses.is_empty(),
+        "analyses must be dropped in WorkspaceSession"
+    );
 
     // 2. ensure_files_loaded populates files on demand while preserving sym_index
     let loaded = sess.ensure_files_loaded(r, &cfg);
@@ -424,7 +478,11 @@ fn v0131_workspace_session_lifecycle_drop_analyses_and_idle_eviction() {
 
     // 3. evict_idle_files_after frees raw files once idle past TTL while keeping sym_index intact
     sess.evict_idle_files_after(Duration::ZERO);
-    assert_eq!(sess.cached_files_len(), 0, "evict_idle_files must free raw file cache");
+    assert_eq!(
+        sess.cached_files_len(),
+        0,
+        "evict_idle_files must free raw file cache"
+    );
     assert!(sess.sym_index.is_some());
 
     // 4. Cold ensure_files_loaded builds index and retains files in a single pass
@@ -468,7 +526,10 @@ fn v0132_thread_count_policy_and_post_edit_fast_path() {
     )
     .unwrap();
     assert!(
-        !fast.issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"),
+        !fast
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "ast.known-constant-literal"),
         "check_single_file_fast must skip cross-file ConstantIndex build"
     );
 
@@ -483,7 +544,10 @@ fn v0132_thread_count_policy_and_post_edit_fast_path() {
     )
     .unwrap();
     assert!(
-        cached.issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"),
+        cached
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "ast.known-constant-literal"),
         "MCP check_single_file with WorkspaceSession must still detect ast.known-constant-literal"
     );
 }
@@ -611,17 +675,21 @@ fn p0_batch_service_executes_all_ops_shares_session_and_isolates_errors() {
 
     // Path traversal & unknown op isolated as ok=false
     assert!(!responses[10].ok);
-    assert!(responses[10]
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("Access denied"));
+    assert!(
+        responses[10]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Access denied")
+    );
     assert!(!responses[11].ok);
-    assert!(responses[11]
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("Unknown op"));
+    assert!(
+        responses[11]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Unknown op")
+    );
     // Request after errors succeeded
     assert!(responses[12].ok);
 
@@ -655,14 +723,8 @@ fn p1_enclosing_symbol_and_context_progressive_disclosure_and_session_dedup() {
     let mut sess = WorkspaceSession::new();
 
     // 1. Default find_references omits enclosing_symbol; with_options(true) populates it
-    let plain_hits = NavigationService::find_references(
-        r,
-        &cfg,
-        Some(&mut sess),
-        "status",
-        None,
-    )
-    .unwrap();
+    let plain_hits =
+        NavigationService::find_references(r, &cfg, Some(&mut sess), "status", None).unwrap();
     assert!(!plain_hits.is_empty());
     assert!(plain_hits.iter().all(|h| h.enclosing_symbol.is_none()));
 
@@ -690,7 +752,11 @@ fn p1_enclosing_symbol_and_context_progressive_disclosure_and_session_dedup() {
         &mut sess,
         "src/Application/Services/OrderService.cs",
         &ContextOptions {
-            sections: Some(vec!["templates".into(), "reuse".into(), "templatess".into()]),
+            sections: Some(vec![
+                "templates".into(),
+                "reuse".into(),
+                "templatess".into(),
+            ]),
             deduplicate: false,
         },
     )
@@ -700,7 +766,10 @@ fn p1_enclosing_symbol_and_context_progressive_disclosure_and_session_dedup() {
     assert!(filtered.get("active_rules").is_none());
     assert!(filtered.get("golden_examples").is_none());
     assert!(filtered.get("naming_rules").is_none());
-    assert_eq!(filtered["unknown_sections"], serde_json::json!(["templatess"]));
+    assert_eq!(
+        filtered["unknown_sections"],
+        serde_json::json!(["templatess"])
+    );
 
     // 3. Context session deduplication: 1st call returns full active_rules, 2nd returns unchanged marker
     let dedup_opts = ContextOptions {
@@ -717,7 +786,11 @@ fn p1_enclosing_symbol_and_context_progressive_disclosure_and_session_dedup() {
     .unwrap();
     assert!(first["active_rules"].is_array());
     assert!(first["complexity_limits"].is_object());
-    assert!(first["complexity_limits"].get("unchanged_in_session").is_none());
+    assert!(
+        first["complexity_limits"]
+            .get("unchanged_in_session")
+            .is_none()
+    );
 
     let second = ContextService::build_context_with_options(
         r,
@@ -728,10 +801,12 @@ fn p1_enclosing_symbol_and_context_progressive_disclosure_and_session_dedup() {
     )
     .unwrap();
     assert_eq!(second["active_rules"]["unchanged_in_session"], true);
-    assert!(second["active_rules"]["hint"]
-        .as_str()
-        .unwrap_or("")
-        .contains("deduplicate=false"));
+    assert!(
+        second["active_rules"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("deduplicate=false")
+    );
     assert_eq!(second["complexity_limits"]["unchanged_in_session"], true);
     assert_eq!(second["golden_examples"]["unchanged_in_session"], true);
 
@@ -754,7 +829,11 @@ fn p2_check_changed_fast_catches_bulk_script_edits() {
 
     let tmp = TempRepo::new("p2_changed_fast");
     let r = tmp.path();
-    Command::new("git").args(["init"]).current_dir(r).output().unwrap();
+    Command::new("git")
+        .args(["init"])
+        .current_dir(r)
+        .output()
+        .unwrap();
     fs::create_dir_all(r.join("src")).unwrap();
     fs::write(r.join("package.json"), r#"{"name":"demo"}"#).unwrap();
     fs::write(r.join("src/clean.ts"), "export const ok = 1;\n").unwrap();
@@ -780,16 +859,22 @@ fn p2_check_changed_fast_catches_bulk_script_edits() {
     let res = AuditService::check_changed_fast(r, &cfg, 2).unwrap();
     assert_eq!(res.checked_files, 2);
     assert!(res.has_blocking);
-    assert!(res.failed_files.contains(&"src/scriptEdited.ts".to_string()));
+    assert!(
+        res.failed_files
+            .contains(&"src/scriptEdited.ts".to_string())
+    );
     assert!(!res.failed_files.contains(&"src/clean.ts".to_string()));
     assert!(
-        !res.failed_files.iter().any(|f| f.starts_with("a_generated/")),
+        !res.failed_files
+            .iter()
+            .any(|f| f.starts_with("a_generated/")),
         "check_changed_fast must filter ws.ignore_paths BEFORE max_files truncation"
     );
-    assert!(res
-        .actionable_issues
-        .iter()
-        .any(|i| i.file == "src/scriptEdited.ts"));
+    assert!(
+        res.actionable_issues
+            .iter()
+            .any(|i| i.file == "src/scriptEdited.ts")
+    );
 
     // D7 regression: specific sub-workspace (`./frontend`) must match ahead of root `.` workspace
     let ws_list = vec![
@@ -816,11 +901,9 @@ fn p2_check_changed_fast_catches_bulk_script_edits() {
             ignore_paths: vec![],
         },
     ];
-    let matched = codeguard_domain::config::find_workspace_for_rel_path(
-        &ws_list,
-        "frontend/src/App.vue",
-    )
-    .unwrap();
+    let matched =
+        codeguard_domain::config::find_workspace_for_rel_path(&ws_list, "frontend/src/App.vue")
+            .unwrap();
     assert_eq!(matched.name, "fe");
     assert_eq!(
         codeguard_domain::config::workspace_relative_path(matched, "frontend/src/App.vue"),

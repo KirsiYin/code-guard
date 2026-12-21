@@ -1,4 +1,4 @@
-use crate::parser::{node_text, ParsedFile};
+use crate::parser::{ParsedFile, node_text};
 use codeguard_domain::config::ConstantsConfig;
 use codeguard_domain::models::{Category, ConstantDef, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
@@ -57,7 +57,11 @@ impl ConstantIndex {
         }
 
         for list in by_value.values_mut() {
-            list.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name).then(a.file.cmp(&b.file)));
+            list.sort_by(|a, b| {
+                a.qualified_name
+                    .cmp(&b.qualified_name)
+                    .then(a.file.cmp(&b.file))
+            });
             list.dedup_by(|a, b| a.qualified_name == b.qualified_name && a.file == b.file);
         }
 
@@ -87,7 +91,12 @@ impl ConstantIndex {
     }
 
     /// Returns nearby constant classes/files in the same directory or parent module for `codeguard_context`.
-    pub fn nearby_constant_groups(&self, workspace: &str, rel_path: &str, limit: usize) -> Vec<serde_json::Value> {
+    pub fn nearby_constant_groups(
+        &self,
+        workspace: &str,
+        rel_path: &str,
+        limit: usize,
+    ) -> Vec<serde_json::Value> {
         let target_dir = parent_dir(rel_path);
         let mut scored: Vec<(usize, &String, &String, usize)> = Vec::new();
         for ((ws, dir), owners) in &self.by_dir {
@@ -212,7 +221,9 @@ fn evaluate_known_constant_hits(
             let same_module: Vec<&ConstantDef> = external_defs
                 .iter()
                 .copied()
-                .filter(|d| d.dir == file_dir || (!d.dir.is_empty() && file_dir.starts_with(&d.dir)))
+                .filter(|d| {
+                    d.dir == file_dir || (!d.dir.is_empty() && file_dir.starts_with(&d.dir))
+                })
                 .collect();
             if hit.context == HitContext::LooseArg && hit.value.len() <= 2 && same_module.is_empty()
             {
@@ -224,7 +235,9 @@ fn evaluate_known_constant_hits(
                 } else {
                     &external_defs
                 };
-                issues.push(build_known_constant_issue(file, file_lines, cfg, &hit, ranked));
+                issues.push(build_known_constant_issue(
+                    file, file_lines, cfg, &hit, ranked,
+                ));
             }
         } else if cfg.check_magic_literals && hit.context != HitContext::LooseArg {
             unknown_occurrences
@@ -408,7 +421,15 @@ fn walk_ast_for_literals(
                 let mut cursor = node.walk();
                 for child in node.children(&mut cursor) {
                     if matches!(child.kind(), "interpolation" | "template_substitution") {
-                        walk_ast_for_literals(child, src, line_offset, lang, check_sql, ignored, out);
+                        walk_ast_for_literals(
+                            child,
+                            src,
+                            line_offset,
+                            lang,
+                            check_sql,
+                            ignored,
+                            out,
+                        );
                     }
                 }
             }
@@ -417,16 +438,15 @@ fn walk_ast_for_literals(
 
         // 2. Plain code string literal (skip interpolated templates for plain literal checks)
         if !matches!(kind, "interpolated_string_expression" | "template_string") {
-            if let Some(val) = unquote_plain_string(raw) {
-                if is_domain_literal_candidate(&val, ignored) {
-                    if let Some(ctx) = classify_code_literal_context(node, src, lang) {
-                        out.push(LiteralHit {
-                            value: val,
-                            line: base_line,
-                            context: ctx,
-                        });
-                    }
-                }
+            if let Some(val) = unquote_plain_string(raw)
+                && is_domain_literal_candidate(&val, ignored)
+                && let Some(ctx) = classify_code_literal_context(node, src, lang)
+            {
+                out.push(LiteralHit {
+                    value: val,
+                    line: base_line,
+                    context: ctx,
+                });
             }
             return;
         }
@@ -493,9 +513,7 @@ fn classify_code_literal_context(node: Node, src: &[u8], _lang: &str) -> Option<
                 if let Some(p) = cur.parent() {
                     if matches!(
                         p.kind(),
-                        "switch_expression_arm"
-                            | "case_pattern_switch_label"
-                            | "case_switch_label"
+                        "switch_expression_arm" | "case_pattern_switch_label" | "case_switch_label"
                     ) {
                         return Some(HitContext::SwitchBranch);
                     }
@@ -545,7 +563,10 @@ fn looks_like_sql(raw: &str) -> bool {
     }
     static SQL_KW: OnceLock<Regex> = OnceLock::new();
     let re = SQL_KW.get_or_init(|| {
-        Regex::new(r"(?i)\b(SELECT|WHERE|JOIN|UPDATE|INSERT\s+INTO|DELETE\s+FROM|HAVING|CASE\s+WHEN)\b").unwrap()
+        Regex::new(
+            r"(?i)\b(SELECT|WHERE|JOIN|UPDATE|INSERT\s+INTO|DELETE\s+FROM|HAVING|CASE\s+WHEN)\b",
+        )
+        .unwrap()
     });
     re.is_match(raw)
 }
@@ -563,12 +584,8 @@ fn extract_sql_literal_hits(
     let cmp_re = SQL_CMP.get_or_init(|| {
         Regex::new(r"(?i)(?:=|!=|<>|\bWHEN\b)\s*'([A-Z][A-Z0-9_]{1,40})'").unwrap()
     });
-    let in_re = SQL_IN_BLOCK.get_or_init(|| {
-        Regex::new(r"(?i)\bIN\s*\(([^()]{1,240})\)").unwrap()
-    });
-    let q_re = SQL_QUOTED.get_or_init(|| {
-        Regex::new(r"'([A-Z][A-Z0-9_]{1,40})'").unwrap()
-    });
+    let in_re = SQL_IN_BLOCK.get_or_init(|| Regex::new(r"(?i)\bIN\s*\(([^()]{1,240})\)").unwrap());
+    let q_re = SQL_QUOTED.get_or_init(|| Regex::new(r"'([A-Z][A-Z0-9_]{1,40})'").unwrap());
 
     for cap in cmp_re.captures_iter(raw) {
         if let Some(m) = cap.get(1) {
@@ -744,10 +761,10 @@ fn should_skip_constant_def_file(rel_path: &str, extra_excl: Option<&globset::Gl
     {
         return true;
     }
-    if let Some(ex) = extra_excl {
-        if ex.is_match(rel_path) {
-            return true;
-        }
+    if let Some(ex) = extra_excl
+        && ex.is_match(rel_path)
+    {
+        return true;
     }
     false
 }
@@ -878,9 +895,14 @@ fn extract_ts_constants(
     static MEMBER_RE: OnceLock<Regex> = OnceLock::new();
     static TOP_CONST: OnceLock<Regex> = OnceLock::new();
 
-    let enum_re = ENUM_OPEN.get_or_init(|| Regex::new(r"\bexport\s+(?:const\s+)?enum\s+([A-Za-z_]\w*)").unwrap());
-    let obj_re = OBJ_OPEN.get_or_init(|| Regex::new(r"\bexport\s+const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*\{").unwrap());
-    let mem_re = MEMBER_RE.get_or_init(|| Regex::new(r#"^\s*([A-Za-z_]\w*)\s*(?:=|:)\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#).unwrap());
+    let enum_re = ENUM_OPEN
+        .get_or_init(|| Regex::new(r"\bexport\s+(?:const\s+)?enum\s+([A-Za-z_]\w*)").unwrap());
+    let obj_re = OBJ_OPEN.get_or_init(|| {
+        Regex::new(r"\bexport\s+const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*\{").unwrap()
+    });
+    let mem_re = MEMBER_RE.get_or_init(|| {
+        Regex::new(r#"^\s*([A-Za-z_]\w*)\s*(?:=|:)\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#).unwrap()
+    });
     let top_re = TOP_CONST.get_or_init(|| Regex::new(r#"\bexport\s+const\s+([A-Z][A-Z0-9_]+)\s*(?::\s*string\s*)?=\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#).unwrap());
 
     let mut out = Vec::new();
@@ -906,19 +928,19 @@ fn extract_ts_constants(
                     line: idx + 1,
                 });
             }
-        } else if let Some((owner, _)) = owner_stack.last() {
-            if let Some(cap) = mem_re.captures(t) {
-                let val = &cap[2];
-                if is_domain_literal_candidate(val, ignored) {
-                    out.push(ConstantDef {
-                        workspace: file.workspace.clone(),
-                        qualified_name: format!("{}.{}", owner, &cap[1]),
-                        value: val.to_string(),
-                        file: file.rel_path.clone(),
-                        dir: dir.to_string(),
-                        line: idx + 1,
-                    });
-                }
+        } else if let Some((owner, _)) = owner_stack.last()
+            && let Some(cap) = mem_re.captures(t)
+        {
+            let val = &cap[2];
+            if is_domain_literal_candidate(val, ignored) {
+                out.push(ConstantDef {
+                    workspace: file.workspace.clone(),
+                    qualified_name: format!("{}.{}", owner, &cap[1]),
+                    value: val.to_string(),
+                    file: file.rel_path.clone(),
+                    dir: dir.to_string(),
+                    line: idx + 1,
+                });
             }
         }
         depth += t.matches('{').count() as i32;
@@ -987,7 +1009,8 @@ fn extract_python_constants(
     static CONST_RE: OnceLock<Regex> = OnceLock::new();
     let cls_re = CLS_RE.get_or_init(|| Regex::new(r"^class\s+([A-Za-z_]\w*)\b").unwrap());
     let const_re = CONST_RE.get_or_init(|| {
-        Regex::new(r#"^(\s*)([A-Z][A-Z0-9_]+)\s*(?::\s*str\s*)?=\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#).unwrap()
+        Regex::new(r#"^(\s*)([A-Z][A-Z0-9_]+)\s*(?::\s*str\s*)?=\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#)
+            .unwrap()
     });
     let mut out = Vec::new();
     let mut current_class: Option<String> = None;
@@ -1063,7 +1086,10 @@ fn extract_php_constants(
     static CONST_RE: OnceLock<Regex> = OnceLock::new();
     let cls_re = CLS_RE.get_or_init(|| Regex::new(r"\b(?:class|enum)\s+([A-Za-z_]\w*)").unwrap());
     let const_re = CONST_RE.get_or_init(|| {
-        Regex::new(r#"\b(?:public\s+const|case)\s+([A-Za-z_]\w*)\s*=\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#).unwrap()
+        Regex::new(
+            r#"\b(?:public\s+const|case)\s+([A-Za-z_]\w*)\s*=\s*['"]([A-Z][A-Z0-9_]{1,40})['"]"#,
+        )
+        .unwrap()
     });
     let mut out = Vec::new();
     let mut owner: Option<String> = None;
@@ -1153,8 +1179,18 @@ public class InventoryService {
         let idx = ConstantIndex::build(&[codes, svc.clone()], &cfg);
         let issues = check_file_constants(&svc, &idx, &cfg);
 
-        assert!(issues.iter().any(|i| i.rule_id == "ast.known-constant-literal" && i.message.contains("InvWorkshopScopes.All")));
-        assert!(issues.iter().any(|i| i.rule_id == "ast.known-constant-literal" && i.message.contains("InvLocationRoles.MainWarehouse")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "ast.known-constant-literal"
+                    && i.message.contains("InvWorkshopScopes.All"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "ast.known-constant-literal"
+                    && i.message.contains("InvLocationRoles.MainWarehouse"))
+        );
         // Interpolated constant usage & dictionary indexer key must NOT be flagged
         assert!(!issues.iter().any(|i| i.line == 6));
         assert!(!issues.iter().any(|i| i.line == 7));
@@ -1184,9 +1220,21 @@ public class InventoryService {
         let idx = ConstantIndex::build(std::slice::from_ref(&empties), &cfg);
         let issues = check_file_constants(&empties, &idx, &cfg);
 
-        assert!(issues.iter().any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"NEW\"")));
-        assert!(issues.iter().any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"OUT\"")));
-        assert!(issues.iter().any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"IN\"")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"NEW\""))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"OUT\""))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_id == "ast.magic-domain-literal" && i.message.contains("\"IN\""))
+        );
     }
 
     #[test]

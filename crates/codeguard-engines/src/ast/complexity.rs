@@ -1,4 +1,4 @@
-use crate::parser::{node_text, ParsedFile};
+use crate::parser::{ParsedFile, node_text};
 use codeguard_domain::config::ComplexityConfig;
 use codeguard_domain::models::{AuditOptions, Category, FunctionComplexity, Issue, ScannedFile};
 use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
@@ -259,10 +259,7 @@ fn measure_body_complexity(
             let mut bc = node.walk();
             let is_logic = node.children(&mut bc).any(|ch| {
                 !ch.is_named()
-                    && matches!(
-                        node_text(ch, src).trim(),
-                        "&&" | "||" | "??" | "and" | "or"
-                    )
+                    && matches!(node_text(ch, src).trim(), "&&" | "||" | "??" | "and" | "or")
             });
             if is_logic {
                 *decisions += 1;
@@ -431,10 +428,17 @@ fn collect_deep_callbacks(
         .or_else(|| enclosing_fn.map(|s| s.to_string()));
     let is_cb = matches!(
         node.kind(),
-        "arrow_function" | "function_expression" | "closure_expression" | "lambda_expression" | "lambda"
-    ) && node
-        .parent()
-        .is_some_and(|p| matches!(p.kind(), "arguments" | "argument_list" | "argument" | "call_expression"));
+        "arrow_function"
+            | "function_expression"
+            | "closure_expression"
+            | "lambda_expression"
+            | "lambda"
+    ) && node.parent().is_some_and(|p| {
+        matches!(
+            p.kind(),
+            "arguments" | "argument_list" | "argument" | "call_expression"
+        )
+    });
 
     let next_depth = if is_cb { cb_depth + 1 } else { cb_depth };
     if is_cb && next_depth == ctx.max_cb + 1 {
@@ -456,7 +460,10 @@ fn collect_deep_callbacks(
                 "Callback nesting depth {next_depth} exceeds max_nested_callbacks={}.",
                 ctx.max_cb
             ),
-            snippet: Some(format!("nested callback depth={next_depth} > {}", ctx.max_cb)),
+            snippet: Some(format!(
+                "nested callback depth={next_depth} > {}",
+                ctx.max_cb
+            )),
             reuse_hint: Some(
                 "Extract inner callbacks into named helper functions or flatten with async/await."
                     .into(),
@@ -542,10 +549,7 @@ pub fn check_dir_fanout<T: Borrow<ScannedFile>>(
 }
 
 /// Enforce configurable function complexity budgets (Complexity Ratchet).
-pub fn check_file_complexity_issues(
-    file: &ScannedFile,
-    cfg: &ComplexityConfig,
-) -> Vec<Issue> {
+pub fn check_file_complexity_issues(file: &ScannedFile, cfg: &ComplexityConfig) -> Vec<Issue> {
     if !cfg.enabled {
         return Vec::new();
     }
@@ -561,10 +565,10 @@ pub fn check_file_complexity_issues_with_parsed(
     if !cfg.enabled {
         return Vec::new();
     }
-    if let Some(exc) = build_globset(&cfg.exclude_paths) {
-        if exc.is_match(&file.rel_path) {
-            return Vec::new();
-        }
+    if let Some(exc) = build_globset(&cfg.exclude_paths)
+        && exc.is_match(&file.rel_path)
+    {
+        return Vec::new();
     }
 
     let mut issues = Vec::new();
@@ -637,7 +641,6 @@ pub fn check_file_complexity_issues_with_parsed(
 
     issues
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -19,7 +19,11 @@ impl TempDir {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Command::new("git").args(["init"]).current_dir(&dir).output().unwrap();
+        Command::new("git")
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
         Self(dir)
     }
     fn path(&self) -> &PathBuf {
@@ -106,7 +110,11 @@ fn e2e_cli_commands_cover_full_workflow() {
 
     // init
     let out = run_cli(r, &["init", "--antigravity", "--with-git-hook"]);
-    assert!(out.status.success(), "init failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(r.join(".codeguard.yml").exists());
     assert!(r.join(".agents/plugins/codeguard/plugin.json").exists());
 
@@ -122,7 +130,16 @@ fn e2e_cli_commands_cover_full_workflow() {
     assert!(base.status.success());
     let check_md = run_cli(r, &["check", "--format", "md"]);
     assert!(check_md.status.success());
-    let check_single = run_cli(r, &["check", "--file", "src/services/orderService.ts", "--format", "json"]);
+    let check_single = run_cli(
+        r,
+        &[
+            "check",
+            "--file",
+            "src/services/orderService.ts",
+            "--format",
+            "json",
+        ],
+    );
     assert!(check_single.status.success());
 
     // reuse, outline, read, refs, complexity, constants
@@ -220,23 +237,37 @@ fn e2e_mcp_server_exercises_all_11_tools_resources_and_errors() {
         batch_tool["inputSchema"]["properties"]["requests"]["maxItems"].as_u64(),
         Some(100)
     );
-    assert!(batch_tool["inputSchema"]["properties"]["requests"]["items"]["properties"]["op"]["enum"]
-        .as_array()
-        .unwrap()
-        .len()
-        >= 10);
+    assert!(
+        batch_tool["inputSchema"]["properties"]["requests"]["items"]["properties"]["op"]["enum"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 10
+    );
     // resources/read returns yaml & markdown
-    assert!(lines[4]["result"]["contents"][0]["text"].as_str().unwrap().contains("workspaces:"));
-    assert!(lines[5]["result"]["contents"][0]["text"].as_str().unwrap().contains("CodeGuard Audit Report"));
+    assert!(
+        lines[4]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("workspaces:")
+    );
+    assert!(
+        lines[5]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("CodeGuard Audit Report")
+    );
     // promote_rule succeeded
     assert_eq!(lines[15]["result"]["isError"], false);
     assert!(r.join(".codeguard/rules/promoted.yml").exists());
     // path traversal denied
     assert_eq!(lines[16]["result"]["isError"], true);
-    assert!(lines[16]["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Access denied"));
+    assert!(
+        lines[16]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Access denied")
+    );
     // unknown method -> RPC error -32603, invalid json -> -32700
     assert_eq!(lines[17]["error"]["code"], -32603);
     assert_eq!(lines[18]["error"]["code"], -32700);
@@ -297,7 +328,11 @@ export function checkOrder(status: string, a: number, b: number, c: number) {
 
     // 3. Antigravity Stop hook requests continuation when blocking issues exist (including cross-file constants),
     //    and yields `{}` when continuationActive=true
-    Command::new("git").args(["add", "src"]).current_dir(r).output().unwrap();
+    Command::new("git")
+        .args(["add", "src"])
+        .current_dir(r)
+        .output()
+        .unwrap();
     let agy_stop = format!(
         r#"{{"hookEventName":"Stop","cwd":"{}","terminationReason":"NO_TOOL_CALL","continuationActive":false}}"#,
         r.display()
@@ -321,7 +356,15 @@ export function checkOrder(status: string, a: number, b: number, c: number) {
     assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "{}");
 
     // 4. Generic client exits code 2 on blocking post-edit, pre-edit, and pre-commit
-    let gen_post = run_cli(r, &["hook", "post-edit", "--file", "src/services/orderService.ts"]);
+    let gen_post = run_cli(
+        r,
+        &[
+            "hook",
+            "post-edit",
+            "--file",
+            "src/services/orderService.ts",
+        ],
+    );
     assert_eq!(gen_post.status.code(), Some(2));
 
     let gen_pre_block = run_cli(r, &["hook", "pre-edit", "--file", ".codeguard.yml"]);
@@ -366,13 +409,24 @@ fn e2e_p0_cli_json_formats_context_and_batch_modes() {
     // 1. CLI --format json across outline, read, refs, reuse, context (json + md)
     let outline_json = run_cli(
         r,
-        &["outline", "src/services/orderService.ts", "--format", "json"],
+        &[
+            "outline",
+            "src/services/orderService.ts",
+            "--format",
+            "json",
+        ],
     );
     assert!(outline_json.status.success());
     let v_out: Value = serde_json::from_slice(&outline_json.stdout).unwrap();
     assert_eq!(v_out["file"], "src/services/orderService.ts");
     assert!(v_out["total_symbols"].as_u64().unwrap() >= 1);
-    assert!(v_out["entries"].as_array().unwrap().iter().any(|e| e["name"] == "checkOrder"));
+    assert!(
+        v_out["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "checkOrder")
+    );
 
     let read_json = run_cli(
         r,
@@ -387,31 +441,37 @@ fn e2e_p0_cli_json_formats_context_and_batch_modes() {
     assert!(read_json.status.success());
     let v_read: Value = serde_json::from_slice(&read_json.stdout).unwrap();
     assert_eq!(v_read["found"], true);
-    assert!(v_read["slices"][0]["code"]
-        .as_str()
-        .unwrap()
-        .contains("export function checkOrder"));
+    assert!(
+        v_read["slices"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("export function checkOrder")
+    );
 
     let refs_json = run_cli(r, &["refs", "checkOrder", "--format", "json"]);
     assert!(refs_json.status.success());
     let v_refs: Value = serde_json::from_slice(&refs_json.stdout).unwrap();
     assert_eq!(v_refs["symbol"], "checkOrder");
     assert!(v_refs["total_hits"].as_u64().unwrap() >= 1);
-    assert!(v_refs["hits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|h| h["file"].as_str().unwrap().contains("OrdersView.vue")));
+    assert!(
+        v_refs["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["file"].as_str().unwrap().contains("OrdersView.vue"))
+    );
 
     let reuse_json = run_cli(r, &["reuse", "checkOrder", "--format", "json"]);
     assert!(reuse_json.status.success());
     let v_reuse: Value = serde_json::from_slice(&reuse_json.stdout).unwrap();
     assert_eq!(v_reuse["query"], "checkOrder");
-    assert!(v_reuse["matches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["name"] == "checkOrder"));
+    assert!(
+        v_reuse["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "checkOrder")
+    );
 
     let ctx_json = run_cli(r, &["context", "src/views/OrdersView.vue"]);
     assert!(ctx_json.status.success());
@@ -419,10 +479,15 @@ fn e2e_p0_cli_json_formats_context_and_batch_modes() {
     assert_eq!(v_ctx["target"], "src/views/OrdersView.vue");
     assert!(v_ctx.get("active_rules").is_some());
 
-    let ctx_md = run_cli(r, &["context", "src/views/OrdersView.vue", "--format", "md"]);
+    let ctx_md = run_cli(
+        r,
+        &["context", "src/views/OrdersView.vue", "--format", "md"],
+    );
     assert!(ctx_md.status.success());
-    assert!(String::from_utf8_lossy(&ctx_md.stdout)
-        .contains("# CodeGuard Context: `src/views/OrdersView.vue`"));
+    assert!(
+        String::from_utf8_lossy(&ctx_md.stdout)
+            .contains("# CodeGuard Context: `src/views/OrdersView.vue`")
+    );
 
     // 2. `codeguard batch --stdin` JSONL streaming with malformed line + path traversal isolation
     let jsonl_payload = [
@@ -449,16 +514,20 @@ fn e2e_p0_cli_json_formats_context_and_batch_modes() {
     assert_eq!(lines[1]["id"], 2);
     assert_eq!(lines[1]["ok"], true);
     assert_eq!(lines[2]["ok"], false);
-    assert!(lines[2]["error"]
-        .as_str()
-        .unwrap()
-        .contains("Invalid JSON request"));
+    assert!(
+        lines[2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid JSON request")
+    );
     assert_eq!(lines[3]["id"], 4);
     assert_eq!(lines[3]["ok"], false);
-    assert!(lines[3]["error"]
-        .as_str()
-        .unwrap()
-        .contains("Access denied"));
+    assert!(
+        lines[3]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Access denied")
+    );
     assert_eq!(lines[4]["id"], 5);
     assert_eq!(lines[4]["ok"], true);
     assert!(lines[4]["result"]["total_hits"].as_u64().unwrap() >= 1);
@@ -531,11 +600,13 @@ fn e2e_p1_mcp_batch_enclosing_refs_and_context_dedup() {
     );
     assert!(refs_encl.status.success());
     let v_refs: Value = serde_json::from_slice(&refs_encl.stdout).unwrap();
-    assert!(v_refs["hits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|h| h["enclosing_symbol"].as_str() == Some("checkOrder")));
+    assert!(
+        v_refs["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["enclosing_symbol"].as_str() == Some("checkOrder"))
+    );
 
     let ctx_sec = run_cli(
         r,
@@ -602,16 +673,20 @@ fn e2e_p1_mcp_batch_enclosing_refs_and_context_dedup() {
     assert_eq!(batch_res["succeeded"], 2);
     assert_eq!(batch_res["failed"], 2);
     assert_eq!(batch_res["results"][0]["ok"], true);
-    assert!(batch_res["results"][1]["result"]["hits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|h| h["enclosing_symbol"].as_str() == Some("checkOrder")));
+    assert!(
+        batch_res["results"][1]["result"]["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["enclosing_symbol"].as_str() == Some("checkOrder"))
+    );
     assert_eq!(batch_res["results"][2]["ok"], false);
-    assert!(batch_res["results"][2]["error"]
-        .as_str()
-        .unwrap()
-        .contains("Invalid batch request item"));
+    assert!(
+        batch_res["results"][2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid batch request item")
+    );
     assert_eq!(batch_res["results"][3]["ok"], false);
 
     // codeguard_audit_debt({}) defaults to compact minified JSON (NEW only -> 0 actionable when baselined)
@@ -622,10 +697,12 @@ fn e2e_p1_mcp_batch_enclosing_refs_and_context_dedup() {
     );
     let audit_default: Value = serde_json::from_str(audit_default_text).unwrap();
     assert_eq!(audit_default["new_issues"], 0);
-    assert!(audit_default["actionable_issues"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        audit_default["actionable_issues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // codeguard_audit_debt({include_baseline: true}) includes baselined debt in minified JSON
     let audit_base_text = lines[6]["result"]["content"][0]["text"].as_str().unwrap();

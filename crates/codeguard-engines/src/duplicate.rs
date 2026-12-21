@@ -1,5 +1,5 @@
 use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
-use codeguard_domain::config::{is_test_path, DuplicateConfig};
+use codeguard_domain::config::{DuplicateConfig, is_test_path};
 use codeguard_domain::models::{
     AuditOptions, Category, DuplicateGroup, DuplicateLocation, Issue, ScannedFile, Severity,
 };
@@ -133,8 +133,8 @@ struct PrecomputedTokens {
 fn precompute_token_arrays(tokens: &[CodeToken], mode: CloneMode) -> PrecomputedTokens {
     const CONTROL_OR_LOGIC: &[&str] = &[
         "if", "else", "for", "while", "switch", "match", "return", "throw", "try", "catch",
-        "await", "&&", "||", "==", "===", "!=", "!==", "=>", "+=", "-=", "?", ">", "<", ">=",
-        "<=", "+", "-", "*", "/",
+        "await", "&&", "||", "==", "===", "!=", "!==", "=>", "+=", "-=", "?", ">", "<", ">=", "<=",
+        "+", "-", "*", "/",
     ];
 
     let n = tokens.len();
@@ -371,12 +371,11 @@ fn is_skipped_ast_subtree(node: Node, src: &[u8]) -> bool {
     if kind.contains("comment") {
         return true;
     }
-    if kind == "mod_item" {
-        if let Some(name) = node.child_by_field_name("name") {
-            if node_text(name, src).trim() == "tests" {
-                return true;
-            }
-        }
+    if kind == "mod_item"
+        && let Some(name) = node.child_by_field_name("name")
+        && node_text(name, src).trim() == "tests"
+    {
+        return true;
     }
     matches!(
         kind,
@@ -529,7 +528,9 @@ fn tokenize_plain_fallback(content: &str, line_offset: usize, out: &mut Vec<Code
         if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with("<!--") {
             continue;
         }
-        for tok in t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '=' && c != '?') {
+        for tok in
+            t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '=' && c != '?')
+        {
             if !tok.is_empty() {
                 let class = if tok.chars().all(|c| c.is_ascii_digit()) {
                     TokenClass::Num
@@ -549,7 +550,10 @@ fn tokenize_plain_fallback(content: &str, line_offset: usize, out: &mut Vec<Code
 }
 
 /// Flat in-place parallel sort + adjacent chunk scan (eliminates ~650k single-element HashMap Vecs).
-fn group_duplicate_windows(mut hits: Vec<WindowHit>, min_tokens: usize) -> Vec<(String, Vec<WindowHit>)> {
+fn group_duplicate_windows(
+    mut hits: Vec<WindowHit>,
+    min_tokens: usize,
+) -> Vec<(String, Vec<WindowHit>)> {
     hits.par_sort_unstable_by_key(|h| h.hash);
     let min_tok_u32 = min_tokens as u32;
     let mut raw_groups: Vec<(String, Vec<WindowHit>)> = Vec::new();
@@ -586,9 +590,7 @@ fn locations_overlap_or_adjacent(a: &[DuplicateLocation], b: &[DuplicateLocation
         return false;
     }
     a.iter().zip(b.iter()).all(|(la, lb)| {
-        la.file == lb.file
-            && lb.start_line <= la.end_line + 2
-            && la.start_line <= lb.end_line + 2
+        la.file == lb.file && lb.start_line <= la.end_line + 2 && la.start_line <= lb.end_line + 2
     })
 }
 
@@ -719,9 +721,15 @@ fn merge_adjacent_groups(
 
     merged.sort_by(|a, b| {
         let area_a = a.locations.len()
-            * (a.locations[0].end_line.saturating_sub(a.locations[0].start_line) + 1);
+            * (a.locations[0]
+                .end_line
+                .saturating_sub(a.locations[0].start_line)
+                + 1);
         let area_b = b.locations.len()
-            * (b.locations[0].end_line.saturating_sub(b.locations[0].start_line) + 1);
+            * (b.locations[0]
+                .end_line
+                .saturating_sub(b.locations[0].start_line)
+                + 1);
         area_b
             .cmp(&area_a)
             .then_with(|| a.locations[0].file.cmp(&b.locations[0].file))
@@ -779,7 +787,10 @@ fn build_expanded_reports(
         let fp = fingerprint("builtin.duplicate-block", &anchor.file, &item.hash);
 
         issues.push(Issue {
-            id: format!("builtin.duplicate-block:{}:{}", primary.file, primary.start_line),
+            id: format!(
+                "builtin.duplicate-block:{}:{}",
+                primary.file, primary.start_line
+            ),
             rule_id: "builtin.duplicate-block".into(),
             category: Category::Duplicate,
             severity: Severity::Warning,
@@ -818,8 +829,8 @@ const GENERIC_HELPER_NAMES: &[&str] = &[
     "start", "stop", "close", "reset", "clear", "load", "save", "tostring", "valueof", "default",
     "new", "from", "clone", "fmt", "drop", "eq", "cmp", "hash", "next", "map", "filter", "test",
     "describe", "check", "apply", "resolve", "count", "emit", "noop", "cleanup", "dispose",
-    "teardown", "mounted", "created", "computed", "watch", "execute", "handle", "process",
-    "fetch", "submit", "cancel", "confirm", "toggle", "select", "search", "export", "import",
+    "teardown", "mounted", "created", "computed", "watch", "execute", "handle", "process", "fetch",
+    "submit", "cancel", "confirm", "toggle", "select", "search", "export", "import",
 ];
 
 #[derive(Debug, Clone)]
@@ -922,7 +933,9 @@ fn collect_tiny_helpers_in_src(
     if parser.set_language(&lang).is_err() {
         return;
     }
-    let Some(tree) = parser.parse(src, None) else { return };
+    let Some(tree) = parser.parse(src, None) else {
+        return;
+    };
     let ctx = HelperScanCtx {
         file,
         bytes: src.as_bytes(),
@@ -951,7 +964,9 @@ struct HelperScanCtx<'a> {
 fn inspect_top_level_helper(node: Node, ctx: &HelperScanCtx<'_>, out: &mut Vec<TinyHelperDef>) {
     match node.kind() {
         "function_declaration" | "function_definition" | "function_item" => {
-            if let Some(name) = node.child_by_field_name("name").map(|n| node_text(n, ctx.bytes))
+            if let Some(name) = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, ctx.bytes))
                 && let Some(body) = node.child_by_field_name("body")
             {
                 let arity = count_helper_params(node);
@@ -962,7 +977,9 @@ fn inspect_top_level_helper(node: Node, ctx: &HelperScanCtx<'_>, out: &mut Vec<T
             let mut cur = node.walk();
             for decl in node.named_children(&mut cur) {
                 if decl.kind() == "variable_declarator"
-                    && let Some(name) = decl.child_by_field_name("name").map(|n| node_text(n, ctx.bytes))
+                    && let Some(name) = decl
+                        .child_by_field_name("name")
+                        .map(|n| node_text(n, ctx.bytes))
                     && let Some(val) = decl.child_by_field_name("value")
                     && matches!(val.kind(), "arrow_function" | "function_expression")
                     && let Some(body) = val.child_by_field_name("body")
@@ -1032,7 +1049,11 @@ fn push_tiny_helper(
     body: Node,
     out: &mut Vec<TinyHelperDef>,
 ) {
-    let lines = node.end_position().row.saturating_sub(node.start_position().row) + 1;
+    let lines = node
+        .end_position()
+        .row
+        .saturating_sub(node.start_position().row)
+        + 1;
     if !(1..=5).contains(&lines) || name.len() < 4 {
         return;
     }

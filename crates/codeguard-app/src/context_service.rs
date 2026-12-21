@@ -2,7 +2,7 @@ use crate::audit_service::AuditService;
 use crate::session_cache::WorkspaceSession;
 use anyhow::Result;
 use codeguard_domain::config::{
-    find_workspace_for_rel_path, lang_from_path, CodeguardConfig, WorkspaceConfig,
+    CodeguardConfig, WorkspaceConfig, find_workspace_for_rel_path, lang_from_path,
 };
 use codeguard_domain::util::{fingerprint, normalize_rel_path};
 use codeguard_engines::ast::extract_outline;
@@ -10,7 +10,7 @@ use codeguard_engines::naming::{matching_file_naming_rules, matching_symbol_nami
 use codeguard_engines::templates::{matching_arch_rules, matching_templates};
 use codeguard_infra::source_loader::load_single_scanned;
 use codeguard_infra::tool_config_loader::{apply_tool_policy, load_workspace_tool_policy_cached};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
@@ -91,7 +91,13 @@ impl ContextService {
         session: &mut WorkspaceSession,
         target_path: &str,
     ) -> Result<Value> {
-        Self::build_context_with_options(root, cfg, session, target_path, &ContextOptions::default())
+        Self::build_context_with_options(
+            root,
+            cfg,
+            session,
+            target_path,
+            &ContextOptions::default(),
+        )
     }
 
     pub fn build_context_with_options(
@@ -192,15 +198,30 @@ fn append_limits_section(
         .map(|w| load_workspace_tool_policy_cached(root, w))
         .unwrap_or_default();
     let (eff_cfg, _) = apply_tool_policy(cfg, &tool_policy);
-    obj.insert("inherit_tool_configs".into(), json!(cfg.inherit_tool_configs));
+    obj.insert(
+        "inherit_tool_configs".into(),
+        json!(cfg.inherit_tool_configs),
+    );
     obj.insert("inherited_tool_sources".into(), json!(tool_policy.sources));
     obj.insert(
         "complexity_limits".into(),
-        dedup_section(session, deduplicate, &format!("limits:{ws_key}"), json!(eff_cfg.complexity), None),
+        dedup_section(
+            session,
+            deduplicate,
+            &format!("limits:{ws_key}"),
+            json!(eff_cfg.complexity),
+            None,
+        ),
     );
     obj.insert(
         "constants_policy".into(),
-        dedup_section(session, deduplicate, &format!("const_policy:{ws_key}"), json!(cfg.constants), None),
+        dedup_section(
+            session,
+            deduplicate,
+            &format!("const_policy:{ws_key}"),
+            json!(cfg.constants),
+            None,
+        ),
     );
 }
 
@@ -220,7 +241,13 @@ fn append_reuse_section(
     };
     obj.insert(
         "indexed_constants_count".into(),
-        json!(session.const_index.as_ref().map(|c| c.total_defs).unwrap_or(0)),
+        json!(
+            session
+                .const_index
+                .as_ref()
+                .map(|c| c.total_defs)
+                .unwrap_or(0)
+        ),
     );
     obj.insert("nearby_constant_classes".into(), json!(nearby_constants));
     obj.insert("related_reusable_symbols".into(), json!(related_symbols));
@@ -264,11 +291,7 @@ fn collect_relevant_rules(
     Ok(rules
         .iter()
         .filter(|r| {
-            target_lang == "other"
-                || r.def
-                    .languages
-                    .iter()
-                    .any(|l| l == "*" || l == target_lang)
+            target_lang == "other" || r.def.languages.iter().any(|l| l == "*" || l == target_lang)
         })
         .map(|r| {
             json!({
@@ -429,9 +452,7 @@ fn collect_related_symbols(
 }
 
 fn extract_target_keyword(rel_path: &str) -> Option<String> {
-    let stem = Path::new(rel_path)
-        .file_stem()
-        .and_then(|s| s.to_str())?;
+    let stem = Path::new(rel_path).file_stem().and_then(|s| s.to_str())?;
     let mut cleaned = stem.to_string();
     for suffix in [
         "Controller",
@@ -448,11 +469,11 @@ fn extract_target_keyword(rel_path: &str) -> Option<String> {
         "Spec",
         "Test",
     ] {
-        if let Some(stripped) = cleaned.strip_suffix(suffix) {
-            if stripped.len() >= 3 {
-                cleaned = stripped.to_string();
-                break;
-            }
+        if let Some(stripped) = cleaned.strip_suffix(suffix)
+            && stripped.len() >= 3
+        {
+            cleaned = stripped.to_string();
+            break;
         }
     }
     if cleaned.ends_with('s') && !cleaned.ends_with("ss") && cleaned.len() >= 4 {

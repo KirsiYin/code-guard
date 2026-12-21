@@ -15,21 +15,21 @@ pub fn git_changed_files(root: &Path, staged_only: bool) -> HashSet<String> {
     };
 
     let output = Command::new("git").current_dir(root).args(&args).output();
-    if let Ok(out) = output {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if staged_only {
-                    let p = line.trim().replace('\\', "/");
-                    if !p.is_empty() {
-                        set.insert(p);
-                    }
-                } else if line.len() > 3 {
-                    let raw = line[3..].trim();
-                    let p = raw.split(" -> ").last().unwrap_or(raw).replace('\\', "/");
-                    if !p.is_empty() {
-                        set.insert(p);
-                    }
+    if let Ok(out) = output
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if staged_only {
+                let p = line.trim().replace('\\', "/");
+                if !p.is_empty() {
+                    set.insert(p);
+                }
+            } else if line.len() > 3 {
+                let raw = line[3..].trim();
+                let p = raw.split(" -> ").last().unwrap_or(raw).replace('\\', "/");
+                if !p.is_empty() {
+                    set.insert(p);
                 }
             }
         }

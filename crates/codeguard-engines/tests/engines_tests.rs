@@ -81,14 +81,32 @@ export enum AuthRole { Admin = 'ADMIN' }
 "#,
     );
     let ts_ast = analyze_file_ast(&ts);
-    assert!(ts_ast.exported_symbols.iter().any(|s| s.name == "useAuth" && s.kind == "composable"));
-    assert!(ts_ast.exported_symbols.iter().any(|s| s.name == "AuthManager" && s.kind == "class"));
+    assert!(
+        ts_ast
+            .exported_symbols
+            .iter()
+            .any(|s| s.name == "useAuth" && s.kind == "composable")
+    );
+    assert!(
+        ts_ast
+            .exported_symbols
+            .iter()
+            .any(|s| s.name == "AuthManager" && s.kind == "class")
+    );
     assert!(ts_ast.private_decls.iter().any(|d| d.name == "deadLocal"));
     assert!(ts_ast.imports.iter().any(|i| i.name == "unusedImp"));
 
     let outline = extract_outline(&ts);
-    assert!(outline.iter().any(|e| e.name == "useAuth" && e.kind == "function"));
-    assert!(outline.iter().any(|e| e.name == "login" && e.parent.as_deref() == Some("AuthManager")));
+    assert!(
+        outline
+            .iter()
+            .any(|e| e.name == "useAuth" && e.kind == "function")
+    );
+    assert!(
+        outline
+            .iter()
+            .any(|e| e.name == "login" && e.parent.as_deref() == Some("AuthManager"))
+    );
 
     let slices = read_symbol_slice(&ts, "useAuth");
     assert_eq!(slices.len(), 1);
@@ -110,7 +128,12 @@ const props = defineProps<{ lbl: string }>();
 "#,
     );
     let vue_ast = analyze_file_ast(&vue);
-    assert!(vue_ast.exported_symbols.iter().any(|s| s.name == "AButton" && s.kind == "component:atom"));
+    assert!(
+        vue_ast
+            .exported_symbols
+            .iter()
+            .any(|s| s.name == "AButton" && s.kind == "component:atom")
+    );
     assert!(vue_ast.template_idents.contains("OrderBadge"));
     let vue_refs = find_ast_references_in_file(&vue, "OrderBadge");
     assert!(!vue_refs.is_empty());
@@ -125,16 +148,34 @@ const props = defineProps<{ lbl: string }>();
         "cs",
         "public class OrderService {\n  public void Run() { Helper(); }\n  private void Helper() {}\n  private void DeadMethod() {}\n}\n",
     );
-    assert!(extract_outline(&cs).iter().any(|e| e.name == "OrderService"));
-    assert!(analyze_file_ast(&cs).private_decls.iter().any(|d| d.name == "DeadMethod"));
+    assert!(
+        extract_outline(&cs)
+            .iter()
+            .any(|e| e.name == "OrderService")
+    );
+    assert!(
+        analyze_file_ast(&cs)
+            .private_decls
+            .iter()
+            .any(|d| d.name == "DeadMethod")
+    );
 
     let py = make_file(
         "src/orders.py",
         "py",
         "@decorator\nclass OrderMgr:\n    pass\ndef process_order(a, b):\n    return a + b\ndef _unused_helper():\n    return 1\n",
     );
-    assert!(extract_outline(&py).iter().any(|e| e.name == "process_order"));
-    assert!(analyze_file_ast(&py).private_decls.iter().any(|d| d.name == "_unused_helper"));
+    assert!(
+        extract_outline(&py)
+            .iter()
+            .any(|e| e.name == "process_order")
+    );
+    assert!(
+        analyze_file_ast(&py)
+            .private_decls
+            .iter()
+            .any(|d| d.name == "_unused_helper")
+    );
 
     let go = make_file(
         "pkg/order.go",
@@ -142,15 +183,29 @@ const props = defineProps<{ lbl: string }>();
         "package pkg\ntype Order struct{}\nfunc CreateOrder() {}\nfunc unusedHelper() {}\n",
     );
     assert!(extract_outline(&go).iter().any(|e| e.name == "CreateOrder"));
-    assert!(analyze_file_ast(&go).private_decls.iter().any(|d| d.name == "unusedHelper"));
+    assert!(
+        analyze_file_ast(&go)
+            .private_decls
+            .iter()
+            .any(|d| d.name == "unusedHelper")
+    );
 
     let php = make_file(
         "app/OrderService.php",
         "php",
         "<?php\nclass OrderService { public function create() {} }\n",
     );
-    assert!(extract_outline(&php).iter().any(|e| e.name == "OrderService"));
-    assert!(analyze_file_ast(&php).exported_symbols.iter().any(|s| s.name == "OrderService"));
+    assert!(
+        extract_outline(&php)
+            .iter()
+            .any(|e| e.name == "OrderService")
+    );
+    assert!(
+        analyze_file_ast(&php)
+            .exported_symbols
+            .iter()
+            .any(|s| s.name == "OrderService")
+    );
 
     let rs = make_file(
         "src/lib.rs",
@@ -158,7 +213,12 @@ const props = defineProps<{ lbl: string }>();
         "pub struct Engine;\nimpl Engine { pub fn run(&self) {} }\nfn private_dead() {}\n",
     );
     assert!(extract_outline(&rs).iter().any(|e| e.name == "Engine"));
-    assert!(analyze_file_ast(&rs).private_decls.iter().any(|d| d.name == "private_dead"));
+    assert!(
+        analyze_file_ast(&rs)
+            .private_decls
+            .iter()
+            .any(|d| d.name == "private_dead")
+    );
 }
 
 #[test]
@@ -185,11 +245,23 @@ export async function loadFallbackSym() {
     );
     let issues = detect_hardcoded_fallbacks(&ts);
     assert_eq!(issues.len(), 3);
-    assert!(issues.iter().any(|i| i.rule_id == "ast.hardcoded-fallback-array"));
-    assert!(issues.iter().any(|i| i.rule_id == "ast.catch-hardcoded-fallback"));
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.rule_id == "ast.hardcoded-fallback-array")
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.rule_id == "ast.catch-hardcoded-fallback")
+    );
 
     // Test files must be skipped
-    let spec = make_file("src/services/orderApi.spec.ts", "ts", "const x = a ?? ['A', 'B'];");
+    let spec = make_file(
+        "src/services/orderApi.spec.ts",
+        "ts",
+        "const x = a ?? ['A', 'B'];",
+    );
     assert!(detect_hardcoded_fallbacks(&spec).is_empty());
 
     // C# `?? new[] { ... }`, Python `or [...]`, Vue `<script>` fallback, and benign tuples
@@ -226,7 +298,7 @@ export async function loadFallbackSym() {
 
 #[test]
 fn constants_engine_covers_vue_python_go_rust_php_nearby_groups_and_exclusions() {
-    use codeguard_engines::constants::{check_file_constants, ConstantIndex};
+    use codeguard_engines::constants::{ConstantIndex, check_file_constants};
 
     let files = vec![
         make_file(
@@ -273,10 +345,18 @@ fn constants_engine_covers_vue_python_go_rust_php_nearby_groups_and_exclusions()
     assert!(!nearby.is_empty());
 
     let py_issues = check_file_constants(&files[4], &idx, &cfg);
-    assert!(py_issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"));
+    assert!(
+        py_issues
+            .iter()
+            .any(|i| i.rule_id == "ast.known-constant-literal")
+    );
 
     let vue_issues = check_file_constants(&files[5], &idx, &cfg);
-    assert!(vue_issues.iter().any(|i| i.rule_id == "ast.known-constant-literal"));
+    assert!(
+        vue_issues
+            .iter()
+            .any(|i| i.rule_id == "ast.known-constant-literal")
+    );
 
     // Excluded file produces 0 issues
     let excl = make_file("src/ignored/foo.py", "py", "x = 'ORDER_APPROVED'\n");
@@ -308,7 +388,11 @@ fn rules_engine_detects_secrets_bypass_test_gaming_and_vue_sections() {
         "const api_key = \"AbCdEfGhIjKlMnOpQrStUvWx\";\n// comment ignored\nconst url = \"http://safe\"; // trailing comment\n",
     );
     let sec_issues = scan_single_file(&secret_file, &compiled);
-    assert!(sec_issues.iter().any(|i| i.rule_id == "builtin.hardcoded-secret"));
+    assert!(
+        sec_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.hardcoded-secret")
+    );
 
     // 2. Vue section + not_pattern filtering
     let vue_file = make_file(
@@ -324,7 +408,11 @@ fn rules_engine_detects_secrets_bypass_test_gaming_and_vue_sections() {
     let skipped_js = concat!("it.", "skip('broken test', () => {});\n");
     let test_file = make_file("src/Order.spec.ts", "ts", skipped_js);
     let tg_issues = scan_single_file(&test_file, &compiled);
-    assert!(tg_issues.iter().any(|i| i.rule_id == "builtin.anti-test-gaming"));
+    assert!(
+        tg_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.anti-test-gaming")
+    );
 
     // 4. Helper functions for PreToolUse hook
     let bypass_line = concat!("// ", "eslint", "-disable-next-line");
@@ -382,9 +470,18 @@ function unusedPrivateFn() { return 1; }
         &codeguard_domain::models::ExternalRefs::default(),
         None,
     );
-    assert!(dead.iter().any(|i| i.rule_id == "builtin.orphan-file" && i.file.contains("orphanHelper")));
-    assert!(dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("unusedExportFn")));
-    assert!(dead.iter().any(|i| i.rule_id == "ast.unused-private-fn" && i.message.contains("unusedPrivateFn")));
+    assert!(
+        dead.iter()
+            .any(|i| i.rule_id == "builtin.orphan-file" && i.file.contains("orphanHelper"))
+    );
+    assert!(
+        dead.iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("unusedExportFn"))
+    );
+    assert!(
+        dead.iter()
+            .any(|i| i.rule_id == "ast.unused-private-fn" && i.message.contains("unusedPrivateFn"))
+    );
     assert!(dead.iter().any(|i| i.rule_id == "builtin.commented-code"));
 
     // Duplicate real logic across 2 files
@@ -478,35 +575,76 @@ fn import_graph_catches_dead_islands_test_only_barrels_multi_lang_and_respects_d
             "export function activeFn() { return 1; }\nexport type DeadType = { id: string };\nconst deadArrowHelper = (x: number) => x + 1;\n",
         ),
         // Common-name orphan (previously missed due to substring match on comment!)
-        make_file("src/auth.ts", "ts", "export function deadAuth() { return false; }\n"),
+        make_file(
+            "src/auth.ts",
+            "ts",
+            "export function deadAuth() { return false; }\n",
+        ),
         // Dead island: deadA imports deadB, neither reachable from main.ts
-        make_file("src/deadA.ts", "ts", "import { b } from './deadB';\nexport const a = b;\n"),
+        make_file(
+            "src/deadA.ts",
+            "ts",
+            "import { b } from './deadB';\nexport const a = b;\n",
+        ),
         make_file("src/deadB.ts", "ts", "export const b = 42;\n"),
         // Test-only production file: imported ONLY by spec file -> dead in production_only mode
-        make_file("src/onlyTested.ts", "ts", "export function legacyCalc() { return 9; }\n"),
+        make_file(
+            "src/onlyTested.ts",
+            "ts",
+            "export function legacyCalc() { return 9; }\n",
+        ),
         make_file(
             "src/onlyTested.spec.ts",
             "ts",
             "import { legacyCalc } from './onlyTested';\nconsole.log(legacyCalc());\n",
         ),
         // Barrel file re-exporting an unused export from activeHelper
-        make_file("src/index.ts", "ts", "export { activeFn, DeadType } from './activeHelper';\n"),
+        make_file(
+            "src/index.ts",
+            "ts",
+            "export { activeFn, DeadType } from './activeHelper';\n",
+        ),
         // Script referenced by Dockerfile (MUST NOT be reported as orphan!)
-        make_file("scripts/dockerWorker.mjs", "js", "console.log('running from docker');\n"),
+        make_file(
+            "scripts/dockerWorker.mjs",
+            "js",
+            "console.log('running from docker');\n",
+        ),
         // Script with shebang (MUST NOT be reported as orphan!)
-        make_file("scripts/runCli.py", "py", "#!/usr/bin/env python3\nprint('ok')\n"),
+        make_file(
+            "scripts/runCli.py",
+            "py",
+            "#!/usr/bin/env python3\nprint('ok')\n",
+        ),
         // Python: active entry importing active_py vs dead_py + unused import
-        make_file("pyapp/manage.py", "py", "from pyapp.used_mod import run\nrun()\n"),
-        make_file("pyapp/used_mod.py", "py", "import json\ndef run():\n    return 1\n"),
-        make_file("pyapp/orphan_mod.py", "py", "def unused_py():\n    return 2\n"),
+        make_file(
+            "pyapp/manage.py",
+            "py",
+            "from pyapp.used_mod import run\nrun()\n",
+        ),
+        make_file(
+            "pyapp/used_mod.py",
+            "py",
+            "import json\ndef run():\n    return 1\n",
+        ),
+        make_file(
+            "pyapp/orphan_mod.py",
+            "py",
+            "def unused_py():\n    return 2\n",
+        ),
         // Rust: main.rs declaring mod active_rs vs orphan_rs
-        make_file("rsapp/src/main.rs", "rs", "mod active_rs;\nfn main() { active_rs::go(); }\n"),
+        make_file(
+            "rsapp/src/main.rs",
+            "rs",
+            "mod active_rs;\nfn main() { active_rs::go(); }\n",
+        ),
         make_file("rsapp/src/active_rs.rs", "rs", "pub fn go() {}\n"),
         make_file("rsapp/src/orphan_rs.rs", "rs", "pub fn ghost() {}\n"),
     ];
 
     let mut ext = ExternalRefs::default();
-    ext.referenced_paths.insert("scripts/dockerWorker.mjs".into());
+    ext.referenced_paths
+        .insert("scripts/dockerWorker.mjs".into());
     ext.path_aliases.push(("@/".into(), "src/".into()));
     ext.package_manifests.push(PackageDepManifest {
         workspace: "ws".into(),
@@ -534,23 +672,74 @@ fn import_graph_catches_dead_islands_test_only_barrels_multi_lang_and_respects_d
             .any(|i| i.rule_id == rule && (i.file.contains(needle) || i.message.contains(needle)))
     };
 
-    assert!(has("builtin.orphan-file", "src/auth.ts"), "common-name orphan must be caught");
-    assert!(has("builtin.orphan-file", "src/deadA.ts"), "dead island A must be caught");
-    assert!(has("builtin.orphan-file", "src/deadB.ts"), "dead island B must be caught");
-    assert!(has("builtin.orphan-file", "src/onlyTested.ts"), "test-only file must be caught");
-    assert!(has("builtin.orphan-file", "pyapp/orphan_mod.py"), "Python orphan must be caught");
-    assert!(has("builtin.orphan-file", "rsapp/src/orphan_rs.rs"), "Rust orphan must be caught");
-    assert!(!has("builtin.orphan-file", "src/activeHelper.ts"), "active alias import must stay alive");
-    assert!(!has("builtin.orphan-file", "scripts/dockerWorker.mjs"), "Docker-referenced script must stay alive");
-    assert!(!has("builtin.orphan-file", "scripts/runCli.py"), "shebang script must stay alive");
-    assert!(!has("builtin.orphan-file", "pyapp/used_mod.py"), "imported Python module must stay alive");
-    assert!(!has("builtin.orphan-file", "rsapp/src/active_rs.rs"), "wired Rust mod must stay alive");
-    assert!(has("builtin.unused-export", "DeadType"), "unused TS type (even re-exported in barrel) must be caught");
-    assert!(has("ast.unused-private-fn", "deadArrowHelper"), "unused local arrow fn must be caught");
-    assert!(has("ast.unused-import", "json"), "unused Python import must be caught");
-    assert!(has("builtin.unused-dependency", "unused-leftover-pkg"), "unused npm dep must be caught");
-    assert!(!has("builtin.unused-dependency", "axios"), "imported npm dep must not be flagged");
-    assert!(!has("builtin.unused-dependency", "vue"), "implicit runtime dep must not be flagged");
+    assert!(
+        has("builtin.orphan-file", "src/auth.ts"),
+        "common-name orphan must be caught"
+    );
+    assert!(
+        has("builtin.orphan-file", "src/deadA.ts"),
+        "dead island A must be caught"
+    );
+    assert!(
+        has("builtin.orphan-file", "src/deadB.ts"),
+        "dead island B must be caught"
+    );
+    assert!(
+        has("builtin.orphan-file", "src/onlyTested.ts"),
+        "test-only file must be caught"
+    );
+    assert!(
+        has("builtin.orphan-file", "pyapp/orphan_mod.py"),
+        "Python orphan must be caught"
+    );
+    assert!(
+        has("builtin.orphan-file", "rsapp/src/orphan_rs.rs"),
+        "Rust orphan must be caught"
+    );
+    assert!(
+        !has("builtin.orphan-file", "src/activeHelper.ts"),
+        "active alias import must stay alive"
+    );
+    assert!(
+        !has("builtin.orphan-file", "scripts/dockerWorker.mjs"),
+        "Docker-referenced script must stay alive"
+    );
+    assert!(
+        !has("builtin.orphan-file", "scripts/runCli.py"),
+        "shebang script must stay alive"
+    );
+    assert!(
+        !has("builtin.orphan-file", "pyapp/used_mod.py"),
+        "imported Python module must stay alive"
+    );
+    assert!(
+        !has("builtin.orphan-file", "rsapp/src/active_rs.rs"),
+        "wired Rust mod must stay alive"
+    );
+    assert!(
+        has("builtin.unused-export", "DeadType"),
+        "unused TS type (even re-exported in barrel) must be caught"
+    );
+    assert!(
+        has("ast.unused-private-fn", "deadArrowHelper"),
+        "unused local arrow fn must be caught"
+    );
+    assert!(
+        has("ast.unused-import", "json"),
+        "unused Python import must be caught"
+    );
+    assert!(
+        has("builtin.unused-dependency", "unused-leftover-pkg"),
+        "unused npm dep must be caught"
+    );
+    assert!(
+        !has("builtin.unused-dependency", "axios"),
+        "imported npm dep must not be flagged"
+    );
+    assert!(
+        !has("builtin.unused-dependency", "vue"),
+        "implicit runtime dep must not be flagged"
+    );
 }
 
 #[test]
@@ -613,21 +802,22 @@ def process_order(rows, cap):
         &cfg,
         &AuditOptions::default(),
     );
-    assert_eq!(py_groups.len(), 1, "Python Type-2 renamed clone must be caught");
+    assert_eq!(
+        py_groups.len(),
+        1,
+        "Python Type-2 renamed clone must be caught"
+    );
 }
 
 #[test]
-fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_and_file_max_lines() {
+fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_and_file_max_lines()
+{
     use codeguard_domain::models::{ExternalRefs, PackageDepManifest};
     use codeguard_engines::ast::check_file_complexity_issues;
     use codeguard_engines::deadcode::detect_deadcode;
 
     let files = vec![
-        make_file(
-            "vite.config.ts",
-            "ts",
-            "export default { plugins: [] };\n",
-        ),
+        make_file("vite.config.ts", "ts", "export default { plugins: [] };\n"),
         make_file(
             "src/main.ts",
             "ts",
@@ -653,7 +843,10 @@ fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_
         workspace: "ws".into(),
         manifest_path: "package.json".into(),
         dependencies: vec!["unused-a".into(), "unused-b".into()],
-        all_declared_deps: ["unused-a", "unused-b"].into_iter().map(String::from).collect(),
+        all_declared_deps: ["unused-a", "unused-b"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
         script_text: String::new(),
     });
 
@@ -667,23 +860,31 @@ fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_
     let dead = detect_deadcode(&files, &idx, &dcfg, &ext, None);
 
     assert!(
-        !dead.iter().any(|i| i.rule_id == "builtin.orphan-file" && i.file == "vite.config.ts"),
+        !dead
+            .iter()
+            .any(|i| i.rule_id == "builtin.orphan-file" && i.file == "vite.config.ts"),
         "vite.config.ts must be implicit entrypoint even on legacy config ([M1])"
     );
     assert!(
-        dead.iter().any(|i| i.rule_id == "builtin.orphan-file" && i.file == "src/other/worker.js"),
+        dead.iter()
+            .any(|i| i.rule_id == "builtin.orphan-file" && i.file == "src/other/worker.js"),
         "bare basename ref must not exempt unrelated subfolder file ([L2])"
     );
     assert!(
-        dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("shadowName")),
+        dead.iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("shadowName")),
         "unimported file sharing identifier name must not keep export alive ([H2])"
     );
     assert!(
-        dead.iter().any(|i| i.rule_id == "builtin.unnecessary-export" && i.message.contains("internalOnly")),
+        dead.iter().any(
+            |i| i.rule_id == "builtin.unnecessary-export" && i.message.contains("internalOnly")
+        ),
         "same-file-only export must be flagged as builtin.unnecessary-export ([H2])"
     );
     assert!(
-        dead.iter().any(|i| i.rule_id == "builtin.unlisted-dependency" && i.message.contains("unlisted-pkg")),
+        dead.iter()
+            .any(|i| i.rule_id == "builtin.unlisted-dependency"
+                && i.message.contains("unlisted-pkg")),
         "imported undeclared pkg must be flagged ([L1])"
     );
     let unused_ids: HashSet<_> = dead
@@ -691,7 +892,11 @@ fn v011_strict_export_edges_unnecessary_exports_unlisted_deps_config_entrypoint_
         .filter(|i| i.rule_id == "builtin.unused-dependency")
         .map(|i| i.id.clone())
         .collect();
-    assert_eq!(unused_ids.len(), 2, "each unused dependency must have a unique Issue.id ([L1])");
+    assert_eq!(
+        unused_ids.len(),
+        2,
+        "each unused dependency must have a unique Issue.id ([L1])"
+    );
 
     // Test ast.file-max-lines
     let big_file = make_file("src/big.ts", "ts", &"export const x = 1;\n".repeat(30));
@@ -756,19 +961,26 @@ fn v011_facade_reexports_and_custom_alias_css_assets_have_zero_false_positives()
     let dead = detect_deadcode(&files, &idx, &dcfg, &ext, None);
 
     assert!(
-        !dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("getTotalKg")),
+        !dead
+            .iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("getTotalKg")),
         "facade re-export consumer must keep getTotalKg alive ([H2])"
     );
     assert!(
-        dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("trulyDeadHelper")),
+        dead.iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("trulyDeadHelper")),
         "truly dead helper inside re-exported file must still be caught"
     );
     assert!(
-        !dead.iter().any(|i| i.rule_id == "builtin.unlisted-dependency"),
+        !dead
+            .iter()
+            .any(|i| i.rule_id == "builtin.unlisted-dependency"),
         "alias & asset CSS/SVG imports must never trigger unlisted-dependency ([H1])"
     );
     assert!(
-        !dead.iter().any(|i| i.file.ends_with(".d.ts") || i.file.contains(".config.")),
+        !dead
+            .iter()
+            .any(|i| i.file.ends_with(".d.ts") || i.file.contains(".config.")),
         ".d.ts and .config.ts exports must not be flagged ([M1])"
     );
 }
@@ -862,19 +1074,27 @@ public class LimsController {
     let fe_dead = detect_deadcode(&fe_files, &fe_idx, &DeadcodeConfig::default(), &ext, None);
 
     assert!(
-        fe_dead.iter().any(|i| i.file == "src/shared.ts" && i.message.contains("categoryRank")),
+        fe_dead
+            .iter()
+            .any(|i| i.file == "src/shared.ts" && i.message.contains("categoryRank")),
         "unimported symbol `categoryRank` in shared.ts must be caught even when OverviewView imports other symbols from shared.ts"
     );
     assert!(
-        !fe_dead.iter().any(|i| i.file == "src/categories.ts" && i.message.contains("categoryRank")),
+        !fe_dead
+            .iter()
+            .any(|i| i.file == "src/categories.ts" && i.message.contains("categoryRank")),
         "imported `categoryRank` in categories.ts must stay alive"
     );
     assert!(
-        fe_dead.iter().any(|i| i.file == "src/limsVerdict.ts" && i.message.contains("viNumber")),
+        fe_dead
+            .iter()
+            .any(|i| i.file == "src/limsVerdict.ts" && i.message.contains("viNumber")),
         "unused named re-export `viNumber` must be caught"
     );
     assert!(
-        fe_dead.iter().any(|i| i.file == "src/limsVerdict.ts" && i.message.contains("sameNumber")),
+        fe_dead
+            .iter()
+            .any(|i| i.file == "src/limsVerdict.ts" && i.message.contains("sameNumber")),
         "unused named re-export `sameNumber` must be caught"
     );
 
@@ -902,22 +1122,36 @@ public class LimsController {
         ),
     ];
     let cs_idx = SymbolIndex::build(&cs_files);
-    let cs_dead = detect_deadcode(&cs_files, &cs_idx, &DeadcodeConfig::default(), &ExternalRefs::default(), None);
+    let cs_dead = detect_deadcode(
+        &cs_files,
+        &cs_idx,
+        &DeadcodeConfig::default(),
+        &ExternalRefs::default(),
+        None,
+    );
 
     assert!(
-        cs_dead.iter().any(|i| i.rule_id == "ast.unused-private-fn" && i.message.contains("DeadPartialHelper")),
+        cs_dead.iter().any(
+            |i| i.rule_id == "ast.unused-private-fn" && i.message.contains("DeadPartialHelper")
+        ),
         "dead private method in partial class must be caught"
     );
     assert!(
-        !cs_dead.iter().any(|i| i.message.contains("AlivePartialHelper")),
+        !cs_dead
+            .iter()
+            .any(|i| i.message.contains("AlivePartialHelper")),
         "private method called from sibling partial file must stay alive"
     );
     assert!(
-        cs_dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("DeadStatic")),
+        cs_dead
+            .iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("DeadStatic")),
         "dead public static method must be caught"
     );
     assert!(
-        cs_dead.iter().any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("TestOnlyStatic")),
+        cs_dead
+            .iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("TestOnlyStatic")),
         "test-only public static method must be caught in production_only mode"
     );
     assert!(
@@ -954,8 +1188,16 @@ export function badGuards(raw: string, expectedHmac: string, actual: string) {
         .iter()
         .filter(|i| i.rule_id == "builtin.no-swallowed-error")
         .collect();
-    assert_eq!(swallowed.len(), 2, "must catch empty catch + noop .catch, skipping commented ones");
-    assert!(issues.iter().any(|i| i.rule_id == "builtin.no-double-assertion"));
+    assert_eq!(
+        swallowed.len(),
+        2,
+        "must catch empty catch + noop .catch, skipping commented ones"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.no-double-assertion")
+    );
     assert_eq!(
         issues
             .iter()
@@ -965,13 +1207,19 @@ export function badGuards(raw: string, expectedHmac: string, actual: string) {
         "must flag expectedHmac === actual, not literal comparison"
     );
     assert!(
-        !issues.iter().any(|i| i.rule_id == "builtin.no-historical-comment"),
+        !issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.no-historical-comment"),
         "historical comment check is opt-in"
     );
 
     rcfg.enable_historical_comments = true;
     let issues_hist = check_file_hygiene(&prod_ts, &rcfg);
-    assert!(issues_hist.iter().any(|i| i.rule_id == "builtin.no-historical-comment"));
+    assert!(
+        issues_hist
+            .iter()
+            .any(|i| i.rule_id == "builtin.no-historical-comment")
+    );
 
     // AST Anti-Fake-Test checks
     let test_ts = make_file(
@@ -1003,18 +1251,26 @@ it("guard throw allowed", () => {
 "#,
     );
     let test_issues = check_file_hygiene(&test_ts, &RulesConfig::default());
-    assert!(test_issues
-        .iter()
-        .any(|i| i.rule_id == "builtin.test-no-assertion" && i.message.contains("empty test")));
-    assert!(!test_issues
-        .iter()
-        .any(|i| i.rule_id == "builtin.test-no-assertion" && i.message.contains("helper asserted")));
+    assert!(
+        test_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.test-no-assertion" && i.message.contains("empty test"))
+    );
+    assert!(
+        !test_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.test-no-assertion"
+                && i.message.contains("helper asserted"))
+    );
     assert!(test_issues.iter().any(|i| {
-        i.rule_id == "builtin.test-conditional-assertion" && i.message.contains("conditional assertion")
+        i.rule_id == "builtin.test-conditional-assertion"
+            && i.message.contains("conditional assertion")
     }));
-    assert!(!test_issues
-        .iter()
-        .any(|i| i.message.contains("guard throw allowed")));
+    assert!(
+        !test_issues
+            .iter()
+            .any(|i| i.message.contains("guard throw allowed"))
+    );
 }
 
 #[test]
@@ -1026,14 +1282,34 @@ fn v013_import_cycles_tiny_helpers_and_size_metrics() {
 
     // 1. Runtime cycle vs TS type-only cycle
     let cycle_files = vec![
-        make_file("src/a.ts", "ts", "import { b } from './b';\nexport const a = () => b();\n"),
-        make_file("src/b.ts", "ts", "import { a } from './a';\nexport const b = () => a();\n"),
-        make_file("src/ta.ts", "ts", "import type { TB } from './tb';\nexport type TA = { b?: TB };\n"),
-        make_file("src/tb.ts", "ts", "import type { TA } from './ta';\nexport type TB = { a?: TA };\n"),
+        make_file(
+            "src/a.ts",
+            "ts",
+            "import { b } from './b';\nexport const a = () => b();\n",
+        ),
+        make_file(
+            "src/b.ts",
+            "ts",
+            "import { a } from './a';\nexport const b = () => a();\n",
+        ),
+        make_file(
+            "src/ta.ts",
+            "ts",
+            "import type { TB } from './tb';\nexport type TA = { b?: TB };\n",
+        ),
+        make_file(
+            "src/tb.ts",
+            "ts",
+            "import type { TA } from './ta';\nexport type TB = { a?: TA };\n",
+        ),
     ];
     let graph = ModuleGraph::build(&cycle_files, &ExternalRefs::default());
     let cycles = graph.detect_import_cycles(&cycle_files, &AuditOptions::default());
-    assert_eq!(cycles.len(), 1, "only runtime cycle (a <-> b) must be reported, not import type cycle");
+    assert_eq!(
+        cycles.len(),
+        1,
+        "only runtime cycle (a <-> b) must be reported, not import type cycle"
+    );
     assert_eq!(cycles[0].rule_id, "builtin.import-cycle");
     assert!(cycles[0].message.contains("src/a.ts") && cycles[0].message.contains("src/b.ts"));
 
@@ -1050,12 +1326,16 @@ fn v013_import_cycles_tiny_helpers_and_size_metrics() {
             "export const formatOrderCode = (raw: string) => raw.trim().toUpperCase().replace(/\\s+/g, '-');\n",
         ),
     ];
-    let (_, dup_issues) =
-        detect_duplicates(&helper_files, &DuplicateConfig::default(), &AuditOptions::default());
+    let (_, dup_issues) = detect_duplicates(
+        &helper_files,
+        &DuplicateConfig::default(),
+        &AuditOptions::default(),
+    );
     assert!(
         dup_issues
             .iter()
-            .any(|i| i.rule_id == "builtin.duplicate-helper" && i.message.contains("formatOrderCode")),
+            .any(|i| i.rule_id == "builtin.duplicate-helper"
+                && i.message.contains("formatOrderCode")),
         "tiny duplicate helper (even alpha-renamed) must be caught across files"
     );
 
@@ -1074,7 +1354,11 @@ fn v013_import_cycles_tiny_helpers_and_size_metrics() {
     };
     let c_issues = check_file_complexity_issues(&busy_ts, &ccfg);
     assert!(c_issues.iter().any(|i| i.rule_id == "ast.file-max-imports"));
-    assert!(c_issues.iter().any(|i| i.rule_id == "ast.max-nested-callbacks"));
+    assert!(
+        c_issues
+            .iter()
+            .any(|i| i.rule_id == "ast.max-nested-callbacks")
+    );
 
     let fanout_issues = check_dir_fanout(&cycle_files, &ccfg, &AuditOptions::default());
     assert_eq!(fanout_issues.len(), 1);
@@ -1084,7 +1368,9 @@ fn v013_import_cycles_tiny_helpers_and_size_metrics() {
 #[test]
 fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
     use codeguard_domain::models::ExternalRefs;
-    use codeguard_engines::ast::{check_dir_fanout, check_file_complexity_issues, check_file_hygiene};
+    use codeguard_engines::ast::{
+        check_dir_fanout, check_file_complexity_issues, check_file_hygiene,
+    };
     use codeguard_engines::duplicate::detect_duplicates;
     use codeguard_engines::import_graph::ModuleGraph;
     use std::collections::HashSet;
@@ -1097,13 +1383,29 @@ fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
             "ts",
             "import type { BType } from './z';\nimport { runZ } from './z';\nexport const runA = () => runZ();\n",
         ),
-        make_file("src/z.ts", "ts", "import { runA } from './a';\nexport type BType = string;\nexport const runZ = () => runA();\n"),
-        make_file("src/ia.ts", "ts", "import { type IB } from './ib';\nexport type IA = { b?: IB };\n"),
-        make_file("src/ib.ts", "ts", "import { type IA } from './ia';\nexport type IB = { a?: IA };\n"),
+        make_file(
+            "src/z.ts",
+            "ts",
+            "import { runA } from './a';\nexport type BType = string;\nexport const runZ = () => runA();\n",
+        ),
+        make_file(
+            "src/ia.ts",
+            "ts",
+            "import { type IB } from './ib';\nexport type IA = { b?: IB };\n",
+        ),
+        make_file(
+            "src/ib.ts",
+            "ts",
+            "import { type IA } from './ia';\nexport type IB = { a?: IA };\n",
+        ),
     ];
     let graph = ModuleGraph::build(&c1_files, &ExternalRefs::default());
     let all_cycles = graph.detect_import_cycles(&c1_files, &AuditOptions::default());
-    assert_eq!(all_cycles.len(), 1, "mixed import type + runtime import must still detect runtime cycle (C1)");
+    assert_eq!(
+        all_cycles.len(),
+        1,
+        "mixed import type + runtime import must still detect runtime cycle (C1)"
+    );
 
     // C2: Scoping with `only_files = {"src/z.ts"}` must catch cycle, duplicate-helper, and dir-fanout!
     let only_z: HashSet<String> = HashSet::from(["src/z.ts".to_string()]);
@@ -1112,7 +1414,11 @@ fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
         ..Default::default()
     };
     let scoped_cycles = graph.detect_import_cycles(&c1_files, &opts_z);
-    assert_eq!(scoped_cycles.len(), 1, "editing src/z.ts must surface cycle even though src/a.ts sorts first (C2)");
+    assert_eq!(
+        scoped_cycles.len(),
+        1,
+        "editing src/z.ts must surface cycle even though src/a.ts sorts first (C2)"
+    );
     assert_eq!(scoped_cycles[0].file, "src/z.ts");
 
     let fanout_cfg = ComplexityConfig {
@@ -1121,12 +1427,24 @@ fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
         ..ComplexityConfig::enabled_default()
     };
     let scoped_fanout = check_dir_fanout(&c1_files, &fanout_cfg, &opts_z);
-    assert_eq!(scoped_fanout.len(), 1, "editing src/z.ts must trigger ast.dir-fanout for dir `src` (C2)");
+    assert_eq!(
+        scoped_fanout.len(),
+        1,
+        "editing src/z.ts must trigger ast.dir-fanout for dir `src` (C2)"
+    );
 
     // R2 + C2: Different bodies with same long name must NOT flag; equivalent body MUST flag under only_files
     let r2_files = vec![
-        make_file("src/a.ts", "ts", "export const formatDate = (d: Date) => d.toISOString().slice(0, 10);\nexport const normalizeCode = (s: string) => s.trim().toUpperCase().replace(/\\s+/g, '_');\n"),
-        make_file("src/z.ts", "ts", "export const formatDate = (d: Date) => `${d.getDate()}/${d.getMonth() + 1}`;\nexport const normalizeCode = (v: string) => v.trim().toUpperCase().replace(/\\s+/g, '_');\n"),
+        make_file(
+            "src/a.ts",
+            "ts",
+            "export const formatDate = (d: Date) => d.toISOString().slice(0, 10);\nexport const normalizeCode = (s: string) => s.trim().toUpperCase().replace(/\\s+/g, '_');\n",
+        ),
+        make_file(
+            "src/z.ts",
+            "ts",
+            "export const formatDate = (d: Date) => `${d.getDate()}/${d.getMonth() + 1}`;\nexport const normalizeCode = (v: string) => v.trim().toUpperCase().replace(/\\s+/g, '_');\n",
+        ),
     ];
     let (_, r2_issues) = detect_duplicates(&r2_files, &DuplicateConfig::default(), &opts_z);
     assert!(
@@ -1136,7 +1454,9 @@ fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
     assert!(
         r2_issues
             .iter()
-            .any(|i| i.rule_id == "builtin.duplicate-helper" && i.file == "src/z.ts" && i.message.contains("normalizeCode")),
+            .any(|i| i.rule_id == "builtin.duplicate-helper"
+                && i.file == "src/z.ts"
+                && i.message.contains("normalizeCode")),
         "equivalent tiny helper in touched file src/z.ts must be caught under only_files (C2 + R2)"
     );
 
@@ -1194,9 +1514,16 @@ fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
         "ts",
         "\n\n\n\nexport function run(xs: number[]) {\n  return xs.map(x => xs.filter(y => xs.some(z => x + y === z)));\n}\n",
     );
-    let fp1 = check_file_complexity_issues(&cb_v1, &cb_cfg)[0].fingerprint.clone();
-    let fp2 = check_file_complexity_issues(&cb_v2, &cb_cfg)[0].fingerprint.clone();
-    assert_eq!(fp1, fp2, "nested callback fingerprint must stay stable across line shifts (R3)");
+    let fp1 = check_file_complexity_issues(&cb_v1, &cb_cfg)[0]
+        .fingerprint
+        .clone();
+    let fp2 = check_file_complexity_issues(&cb_v2, &cb_cfg)[0]
+        .fingerprint
+        .clone();
+    assert_eq!(
+        fp1, fp2,
+        "nested callback fingerprint must stay stable across line shifts (R3)"
+    );
 
     // R1: `as any as T`, narrower secret suffixes, pytest.raises, #[should_panic], it.skip
     let r1_ts = make_file(
@@ -1205,9 +1532,16 @@ fn v013_review_regressions_c1_c2_c3_r1_r2_r3() {
         "export function f(x: string, doc: any, prev: any, webhookSignature: string, got: string) {\n  const a = x as any as number;\n  const ok = doc.signature === prev.signature;\n  const bad = webhookSignature === got;\n  return { a, ok, bad };\n}\n",
     );
     let r1_issues = check_file_hygiene(&r1_ts, &RulesConfig::default());
-    assert!(r1_issues.iter().any(|i| i.rule_id == "builtin.no-double-assertion"));
+    assert!(
+        r1_issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.no-double-assertion")
+    );
     assert_eq!(
-        r1_issues.iter().filter(|i| i.rule_id == "builtin.no-secret-equality").count(),
+        r1_issues
+            .iter()
+            .filter(|i| i.rule_id == "builtin.no-secret-equality")
+            .count(),
         1,
         "only webhookSignature === got should flag, not doc.signature === prev.signature (R1)"
     );

@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional existing git tag to attach binaries to (e.g. v0.14.0). Leave empty for dry-run build only."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Test, Clippy & Self-Check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo.toml version matches tag
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        shell: bash
+        run: |
+          TARGET_TAG="${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          TAG_VER="${TARGET_TAG#v}"
+          CARGO_VER="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          if [[ "$TAG_VER" != "$CARGO_VER" ]]; then
+            echo "ERROR: Tag v$TAG_VER does not match Cargo.toml version $CARGO_VER" >&2
+            exit 1
+          fi
+          echo "Verified version match: v$TAG_VER"
+
+      - name: Check formatting (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace test suite
+        run: cargo test --workspace
+
+      - name: Run CodeGuard self-check
+        run: cargo run -- audit --format json > /dev/null
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    runs-on: ${{ matrix.runs_on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runs_on: macos-15
+            archive: tar.gz
+            bin_ext: ""
+            smoke_test: true
+          - target: x86_64-apple-darwin
+            runs_on: macos-15
+            archive: tar.gz
+            bin_ext: ""
+            smoke_test: false
+          - target: x86_64-unknown-linux-gnu
+            runs_on: ubuntu-22.04
+            archive: tar.gz
+            bin_ext: ""
+            smoke_test: true
+          - target: aarch64-unknown-linux-gnu
+            runs_on: ubuntu-24.04-arm
+            archive: tar.gz
+            bin_ext: ""
+            smoke_test: true
+          - target: x86_64-pc-windows-msvc
+            runs_on: windows-latest
+            archive: zip
+            bin_ext: ".exe"
+            smoke_test: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke-test native binary
+        if: matrix.smoke_test
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/codeguard${{ matrix.bin_ext }} --version
+
+      - name: Package tar.gz archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist/stage
+          cp "target/${{ matrix.target }}/release/codeguard" dist/stage/codeguard
+          cp LICENSE README.md dist/stage/
+          chmod +x dist/stage/codeguard
+          tar -C dist/stage -czf "dist/codeguard-${{ matrix.target }}.tar.gz" codeguard LICENSE README.md
+
+      - name: Package zip archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/codeguard.exe" dist/stage/codeguard.exe
+          Copy-Item LICENSE, README.md dist/stage/
+          Compress-Archive -Path dist/stage/* -DestinationPath "dist/codeguard-${{ matrix.target }}.zip" -Force
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeguard-${{ matrix.target }}
+          path: dist/codeguard-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: codeguard-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        working-directory: release-assets
+        run: |
+          sha256sum codeguard-*.tar.gz codeguard-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/codeguard-*.tar.gz
+            release-assets/codeguard-*.zip
+            release-assets/SHA256SUMS.txt

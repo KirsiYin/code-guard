@@ -1,8 +1,8 @@
 use crate::error::{InfraError, Result};
 use codeguard_domain::config::{
-    default_baseline_path, default_entrypoints, default_protected_paths, ArchitectureConfig,
-    CodeguardConfig, ComplexityConfig, ConstantsConfig, DeadcodeConfig, DuplicateConfig,
-    NamingConfig, RulesConfig, SymbolNamingRule, WorkspaceConfig,
+    ArchitectureConfig, CodeguardConfig, ComplexityConfig, ConstantsConfig, DeadcodeConfig,
+    DuplicateConfig, NamingConfig, RulesConfig, SymbolNamingRule, WorkspaceConfig,
+    default_baseline_path, default_entrypoints, default_protected_paths,
 };
 use codeguard_domain::models::Severity;
 use std::collections::BTreeMap;
@@ -38,12 +38,12 @@ pub fn auto_detect(root: &Path) -> CodeguardConfig {
 
     for sub in ["app", "packages", "services", "apps"] {
         let dir = root.join(sub);
-        if dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for e in entries.flatten() {
-                    if e.path().is_dir() {
-                        candidates.push(e.path());
-                    }
+        if dir.is_dir()
+            && let Ok(entries) = fs::read_dir(&dir)
+        {
+            for e in entries.flatten() {
+                if e.path().is_dir() {
+                    candidates.push(e.path());
                 }
             }
         }
@@ -60,11 +60,7 @@ pub fn auto_detect(root: &Path) -> CodeguardConfig {
             .strip_prefix(root)
             .map(|p| {
                 let s = p.to_string_lossy().replace('\\', "/");
-                if s.is_empty() {
-                    ".".to_string()
-                } else {
-                    s
-                }
+                if s.is_empty() { ".".to_string() } else { s }
             })
             .unwrap_or_else(|_| ".".to_string());
 
@@ -279,14 +275,26 @@ fn detect_js_ts_workspace(dir: &Path, rel: &str, dir_name: &str) -> Option<Works
             &["src/components/atoms", "src/components"][..],
             &[".vue", ".tsx", ".jsx"][..],
         ),
-        ("composable", &["src/composables", "src/hooks"][..], &[".ts", ".js"][..]),
-        ("store", &["src/stores", "src/store"][..], &[".ts", ".js"][..]),
-        ("service", &["src/services", "src/api"][..], &[".ts", ".js"][..]),
+        (
+            "composable",
+            &["src/composables", "src/hooks"][..],
+            &[".ts", ".js"][..],
+        ),
+        (
+            "store",
+            &["src/stores", "src/store"][..],
+            &[".ts", ".js"][..],
+        ),
+        (
+            "service",
+            &["src/services", "src/api"][..],
+            &[".ts", ".js"][..],
+        ),
     ] {
-        if !golden.contains_key(key) {
-            if let Some(found) = discover_golden_file(dir, subdirs, exts, None) {
-                golden.insert(key.to_string(), found);
-            }
+        if !golden.contains_key(key)
+            && let Some(found) = discover_golden_file(dir, subdirs, exts, None)
+        {
+            golden.insert(key.to_string(), found);
         }
     }
 
@@ -505,10 +513,10 @@ fn evaluate_golden_candidate(
     if !exts.iter().any(|e| name.ends_with(e)) {
         return None;
     }
-    if let Some(suf) = required_suffix {
-        if !name.ends_with(suf) {
-            return None;
-        }
+    if let Some(suf) = required_suffix
+        && !name.ends_with(suf)
+    {
+        return None;
     }
     if is_ignored_golden_file(name) {
         return None;

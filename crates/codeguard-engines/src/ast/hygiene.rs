@@ -1,5 +1,5 @@
 use crate::parser::{ParsedBlock, ParsedFile};
-use codeguard_domain::config::{is_test_path, RulesConfig};
+use codeguard_domain::config::{RulesConfig, is_test_path};
 use codeguard_domain::models::{Category, Issue, ScannedFile, Severity};
 use codeguard_domain::util::{fingerprint, truncate_str};
 use regex::Regex;
@@ -277,9 +277,8 @@ fn non_comment_named_children<'a>(node: Node<'a>) -> Vec<Node<'a>> {
 fn is_empty_catch_body(node: Node, bytes: &[u8], lang: &str) -> bool {
     let body = node.child_by_field_name("body").or_else(|| {
         let mut cur = node.walk();
-        node.named_children(&mut cur).find(|c| {
-            matches!(c.kind(), "statement_block" | "block" | "compound_statement")
-        })
+        node.named_children(&mut cur)
+            .find(|c| matches!(c.kind(), "statement_block" | "block" | "compound_statement"))
     });
     let Some(body) = body else { return false };
     let stmts = non_comment_named_children(body);
@@ -300,7 +299,9 @@ fn is_empty_catch_body(node: Node, bytes: &[u8], lang: &str) -> bool {
 }
 
 fn is_noop_promise_catch(call: Node, bytes: &[u8]) -> bool {
-    let Some(func) = call.child_by_field_name("function") else { return false };
+    let Some(func) = call.child_by_field_name("function") else {
+        return false;
+    };
     if func.kind() != "member_expression" {
         return false;
     }
@@ -311,13 +312,19 @@ fn is_noop_promise_catch(call: Node, bytes: &[u8]) -> bool {
     if prop != "catch" {
         return false;
     }
-    let Some(args) = call.child_by_field_name("arguments") else { return false };
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return false;
+    };
     let mut cur = args.walk();
-    let Some(first) = args.named_children(&mut cur).next() else { return false };
+    let Some(first) = args.named_children(&mut cur).next() else {
+        return false;
+    };
     if !matches!(first.kind(), "arrow_function" | "function_expression") {
         return false;
     }
-    let Some(body) = first.child_by_field_name("body") else { return false };
+    let Some(body) = first.child_by_field_name("body") else {
+        return false;
+    };
     if body.kind() == "statement_block" {
         return non_comment_named_children(body).is_empty();
     }
@@ -328,7 +335,9 @@ fn is_noop_promise_catch(call: Node, bytes: &[u8]) -> bool {
 fn is_double_unknown_assertion(node: Node, bytes: &[u8]) -> bool {
     let mut cur = node.walk();
     let mut children = node.named_children(&mut cur);
-    let Some(inner) = children.next() else { return false };
+    let Some(inner) = children.next() else {
+        return false;
+    };
     if inner.kind() != "as_expression" {
         return false;
     }
@@ -384,7 +393,10 @@ fn is_inside_query_lambda(node: Node) -> bool {
         if matches!(p.kind(), "lambda_expression" | "simple_lambda_expression") {
             return true;
         }
-        if matches!(p.kind(), "block" | "statement_block" | "method_declaration" | "function_declaration") {
+        if matches!(
+            p.kind(),
+            "block" | "statement_block" | "method_declaration" | "function_declaration"
+        ) {
             return false;
         }
         cur = p.parent();
@@ -397,7 +409,10 @@ fn is_constant_operand(node: Node, bytes: &[u8]) -> bool {
         return true;
     }
     let t = node.utf8_text(bytes).unwrap_or("").trim();
-    matches!(t, "null" | "undefined" | "None" | "nil" | "true" | "false" | "\"\"" | "''")
+    matches!(
+        t,
+        "null" | "undefined" | "None" | "nil" | "true" | "false" | "\"\"" | "''"
+    )
 }
 
 fn leaf_ident_name<'a>(node: Node<'a>, bytes: &'a [u8]) -> Option<&'a str> {
@@ -514,7 +529,9 @@ fn gather_helper_bodies(
                 .zip(node.child_by_field_name("body"))
         }
         "variable_declarator" if matches!(lang, "ts" | "js") => {
-            let name = node.child_by_field_name("name").and_then(|n| n.utf8_text(bytes).ok());
+            let name = node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(bytes).ok());
             let body = node.child_by_field_name("value").and_then(|v| {
                 matches!(v.kind(), "arrow_function" | "function_expression")
                     .then(|| v.child_by_field_name("body"))
@@ -541,8 +558,10 @@ fn gather_helper_bodies(
 }
 
 fn collect_called_names(node: Node, bytes: &[u8], out: &mut HashSet<String>) {
-    if matches!(node.kind(), "call_expression" | "invocation_expression" | "call")
-        && let Some(name) = call_root_name(node, bytes)
+    if matches!(
+        node.kind(),
+        "call_expression" | "invocation_expression" | "call"
+    ) && let Some(name) = call_root_name(node, bytes)
     {
         out.insert(name.to_string());
     }
@@ -557,7 +576,8 @@ fn fn_name_and_body<'a>(node: Node<'a>, bytes: &'a [u8]) -> Option<(String, Node
         .child_by_field_name("name")
         .and_then(|n| n.utf8_text(bytes).ok())
         .unwrap_or("<test>");
-    node.child_by_field_name("body").map(|b| (name.to_string(), b))
+    node.child_by_field_name("body")
+        .map(|b| (name.to_string(), b))
 }
 
 fn extract_named_test_case<'a>(
@@ -622,7 +642,10 @@ fn extract_js_test_case<'a>(call: Node<'a>, bytes: &'a [u8]) -> Option<(String, 
     let title = arg_list
         .first()
         .and_then(|a| a.utf8_text(bytes).ok())
-        .map(|s| s.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
+        .map(|s| {
+            s.trim_matches(|c| c == '"' || c == '\'' || c == '`')
+                .to_string()
+        })
         .unwrap_or_else(|| "<untitled>".to_string());
     Some((title, body))
 }
@@ -724,7 +747,9 @@ fn call_root_name<'a>(call: Node<'a>, bytes: &'a [u8]) -> Option<&'a str> {
         "identifier" => func.utf8_text(bytes).ok(),
         "member_expression" | "member_access_expression" | "attribute" | "selector_expression" => {
             let mut cur = func.walk();
-            func.named_children(&mut cur).next().and_then(|c| c.utf8_text(bytes).ok())
+            func.named_children(&mut cur)
+                .next()
+                .and_then(|c| c.utf8_text(bytes).ok())
         }
         _ => None,
     }
@@ -743,14 +768,17 @@ fn find_conditional_assertion_row(
 ) -> Option<usize> {
     let mut cur = body.walk();
     for ch in body.children(&mut cur) {
-        let is_conditional = ch.kind() == "if_statement"
-            || (ch.kind() == "try_statement" && try_has_catch(ch));
+        let is_conditional =
+            ch.kind() == "if_statement" || (ch.kind() == "try_statement" && try_has_catch(ch));
         if is_conditional && subtree_asserts(ch, bytes, helpers) {
             return Some(ch.start_position().row);
         }
         if !matches!(
             ch.kind(),
-            "arrow_function" | "function_expression" | "function_declaration" | "function_definition"
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "function_definition"
         ) && let Some(row) = find_conditional_assertion_row(ch, bytes, helpers)
         {
             return Some(row);

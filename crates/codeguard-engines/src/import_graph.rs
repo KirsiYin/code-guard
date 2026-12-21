@@ -1,5 +1,7 @@
 use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
-use codeguard_domain::models::{AuditOptions, Category, ExternalRefs, Issue, ScannedFile, Severity};
+use codeguard_domain::models::{
+    AuditOptions, Category, ExternalRefs, Issue, ScannedFile, Severity,
+};
 use codeguard_domain::util::fingerprint;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -71,10 +73,8 @@ impl ModuleGraph {
             .map(|f| (f.rel_path.as_str(), f.workspace.as_str()))
             .collect();
 
-        let extractions: Vec<FileImportExtraction> = files
-            .par_iter()
-            .map(extract_file_imports)
-            .collect();
+        let extractions: Vec<FileImportExtraction> =
+            files.par_iter().map(extract_file_imports).collect();
 
         let rctx = ResolveCtx {
             file_set: &file_set,
@@ -130,7 +130,9 @@ impl ModuleGraph {
                     }
                     ResolvedImport::ExternalPkg(pkg) => {
                         external_packages.insert(pkg.clone());
-                        if !ws_name.is_empty() && !codeguard_domain::config::is_test_path(&ext.rel_path) {
+                        if !ws_name.is_empty()
+                            && !codeguard_domain::config::is_test_path(&ext.rel_path)
+                        {
                             external_packages_by_ws
                                 .entry(ws_name.to_string())
                                 .or_default()
@@ -178,7 +180,10 @@ impl ModuleGraph {
                 continue;
             }
             scc.sort();
-            if scc.iter().all(|p| codeguard_domain::config::is_test_path(p)) {
+            if scc
+                .iter()
+                .all(|p| codeguard_domain::config::is_test_path(p))
+            {
                 continue;
             }
             let matching_member = scc.iter().find(|p| {
@@ -189,7 +194,10 @@ impl ModuleGraph {
                 continue;
             };
             let primary = primary_ref.clone();
-            let ws = ws_by_file.get(primary.as_str()).copied().unwrap_or("default");
+            let ws = ws_by_file
+                .get(primary.as_str())
+                .copied()
+                .unwrap_or("default");
             let chain = build_cycle_chain(&scc, &self.value_edges);
             let rule_id = "builtin.import-cycle";
             // Deterministic fingerprint anchored on sorted SCC members so baseline stays stable regardless of edited file
@@ -410,7 +418,9 @@ fn extract_ts_reexport_names(stmt: Node, src: &[u8]) -> ImportedNames {
                     names.insert(s.to_string());
                 }
             }
-        } else if n.kind() == "namespace_export" || (!n.is_named() && node_text(n, src).trim() == "*") {
+        } else if n.kind() == "namespace_export"
+            || (!n.is_named() && node_text(n, src).trim() == "*")
+        {
             return ImportedNames::Wildcard;
         }
         for ch in n.children(&mut cursor) {
@@ -554,26 +564,30 @@ fn collect_ts_imports(root: Node, src: &[u8], sink: &mut ImportSink) {
             "call_expression" => {
                 if let Some(callee) = node.child_by_field_name("function") {
                     let callee_txt = node_text(callee, src).trim();
-                    if matches!(callee_txt, "import" | "require") {
-                        if let Some(args) = node.child_by_field_name("arguments") {
-                            let mut ac = args.walk();
-                            let first = args
-                                .children(&mut ac)
-                                .find(|c| matches!(c.kind(), "string" | "template_string"));
-                            if let Some(first_node) = first {
-                                let v = strip_quotes(node_text(first_node, src));
-                                if !v.is_empty() && !v.contains("${") {
-                                    push_wildcard(&mut sink.specifiers, v);
-                                }
+                    if matches!(callee_txt, "import" | "require")
+                        && let Some(args) = node.child_by_field_name("arguments")
+                    {
+                        let mut ac = args.walk();
+                        let first = args
+                            .children(&mut ac)
+                            .find(|c| matches!(c.kind(), "string" | "template_string"));
+                        if let Some(first_node) = first {
+                            let v = strip_quotes(node_text(first_node, src));
+                            if !v.is_empty() && !v.contains("${") {
+                                push_wildcard(&mut sink.specifiers, v);
                             }
                         }
                     }
                 }
             }
             "function_declaration" | "class_declaration" | "lexical_declaration"
-                if node.parent().map(|p| p.kind() == "program").unwrap_or(false) => {
-                    sink.has_own_logic = true;
-                }
+                if node
+                    .parent()
+                    .map(|p| p.kind() == "program")
+                    .unwrap_or(false) =>
+            {
+                sink.has_own_logic = true;
+            }
             _ => {}
         }
         for ch in node.children(&mut cursor) {
@@ -592,10 +606,10 @@ fn collect_py_imports(root: Node, src: &[u8], specifiers: &mut Vec<SpecifierEntr
                 for ch in node.children(&mut c) {
                     if ch.kind() == "dotted_name" {
                         push_wildcard(specifiers, node_text(ch, src).trim().to_string());
-                    } else if ch.kind() == "aliased_import" {
-                        if let Some(n) = ch.child_by_field_name("name") {
-                            push_wildcard(specifiers, node_text(n, src).trim().to_string());
-                        }
+                    } else if ch.kind() == "aliased_import"
+                        && let Some(n) = ch.child_by_field_name("name")
+                    {
+                        push_wildcard(specifiers, node_text(n, src).trim().to_string());
                     }
                 }
             }
@@ -629,16 +643,19 @@ fn collect_rs_imports(root: Node, src: &[u8], specifiers: &mut Vec<SpecifierEntr
     while let Some(node) = stack.pop() {
         if node.kind() == "mod_item" && node.child_by_field_name("body").is_none() {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_wildcard(specifiers, format!("mod:{}", node_text(name_node, src).trim()));
+                push_wildcard(
+                    specifiers,
+                    format!("mod:{}", node_text(name_node, src).trim()),
+                );
             }
         } else if node.kind() == "use_declaration" {
             let txt = node_text(node, src);
-            if let Some(rest) = txt.split("crate::").nth(1) {
-                if let Some(seg) = rest.split("::").next() {
-                    let seg = seg.trim().trim_end_matches(';');
-                    if !seg.is_empty() && seg.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                        push_wildcard(specifiers, format!("crate:{seg}"));
-                    }
+            if let Some(rest) = txt.split("crate::").nth(1)
+                && let Some(seg) = rest.split("::").next()
+            {
+                let seg = seg.trim().trim_end_matches(';');
+                if !seg.is_empty() && seg.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    push_wildcard(specifiers, format!("crate:{seg}"));
                 }
             }
         }
@@ -652,12 +669,12 @@ fn collect_go_imports(root: Node, src: &[u8], specifiers: &mut Vec<SpecifierEntr
     let mut stack = vec![root];
     let mut cursor = root.walk();
     while let Some(node) = stack.pop() {
-        if node.kind() == "import_spec" {
-            if let Some(p) = node.child_by_field_name("path") {
-                let v = strip_quotes(node_text(p, src));
-                if !v.is_empty() {
-                    push_wildcard(specifiers, v);
-                }
+        if node.kind() == "import_spec"
+            && let Some(p) = node.child_by_field_name("path")
+        {
+            let v = strip_quotes(node_text(p, src));
+            if !v.is_empty() {
+                push_wildcard(specifiers, v);
             }
         }
         for ch in node.children(&mut cursor) {
@@ -677,7 +694,10 @@ fn collect_php_imports(root: Node, src: &[u8], specifiers: &mut Vec<SpecifierEnt
             }
         } else if matches!(
             node.kind(),
-            "require_expression" | "require_once_expression" | "include_expression" | "include_once_expression"
+            "require_expression"
+                | "require_once_expression"
+                | "include_expression"
+                | "include_once_expression"
         ) {
             let txt = node_text(node, src);
             for part in txt.split(['\'', '"']) {
@@ -1092,8 +1112,9 @@ fn build_cycle_chain(scc: &[String], adj: &HashMap<String, Vec<String>>) -> Stri
                 ns.iter()
                     .find(|n| n.as_str() == start && path.len() >= 2)
                     .or_else(|| {
-                        ns.iter()
-                            .find(|n| member_set.contains(n.as_str()) && !visited.contains(n.as_str()))
+                        ns.iter().find(|n| {
+                            member_set.contains(n.as_str()) && !visited.contains(n.as_str())
+                        })
                     })
             })
             .map(|s| s.as_str());
