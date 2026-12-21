@@ -39,3 +39,23 @@ jobs:
 
       - name: Run CodeGuard self-audit
         run: cargo run -- audit --format json > /dev/null
+
+  check-windows:
+    name: Clippy (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-windows
+
+      - name: Run Clippy on Windows (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings

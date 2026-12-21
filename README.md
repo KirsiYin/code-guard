@@ -18,7 +18,7 @@ Prebuilt release binaries are published automatically via GitHub Releases for **
 curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash
 
 # Pin a specific release tag:
-curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.2
+curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.3
 
 # macOS/Linux GUI IDE tip (if Antigravity/Cursor doesn't inherit ~/.local/bin in PATH):
 # sudo ln -sf "$HOME/.local/bin/codeguard" /usr/local/bin/codeguard

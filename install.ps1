@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
 #
 # Pin a specific version:
-#   $env:CODEGUARD_VERSION = "v0.14.2"; irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
+#   $env:CODEGUARD_VERSION = "v0.14.3"; irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 

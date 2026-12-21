@@ -1,7 +1,6 @@
-use crate::error::{InfraError, Result, create_dir_with_context, write_file_with_context};
+use crate::error::{Result, create_dir_with_context, write_file_with_context};
 use codeguard_domain::config::CodeguardConfig;
 use std::env;
-use std::fs;
 use std::path::Path;
 
 fn write_rule_if_missing(
@@ -255,6 +254,8 @@ fn write_executable_hook(path: &Path, content: &str) -> Result<()> {
     write_file_with_context(path, content)?;
     #[cfg(unix)]
     {
+        use crate::error::InfraError;
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(path)
             .map_err(|source| InfraError::ReadFile {

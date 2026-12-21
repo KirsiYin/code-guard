@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash
 #
 # Pin a specific release tag:
-#   curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.2
+#   curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.3
 #
 # Install + onboard a project in 1 command:
 #   curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | \
@@ -41,7 +41,7 @@ Usage:
   bash install.sh [OPTIONS]
 
 Options:
-  --version <TAG>      Install a specific GitHub Release tag (e.g. v0.14.2). Default: latest release
+  --version <TAG>      Install a specific GitHub Release tag (e.g. v0.14.3). Default: latest release
   --from-source        Force building locally from source with Cargo (requires Rust >= 1.90 + C compiler)
   --project <DIR>      Also initialize CodeGuard + snapshot Baseline inside <DIR>
   --antigravity        Install native Antigravity plugin (.agents/plugins/codeguard/)

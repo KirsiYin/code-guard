@@ -16,7 +16,7 @@
   curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash
 
   # Hoặc chốt đúng 1 phiên bản cụ thể:
-  # curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.2
+  # curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.3
   ```
 - **Windows (PowerShell):**
   ```powershell
@@ -43,7 +43,7 @@ cd code-guard
 bash install.sh --from-source --install-rust
 
 # Hoặc cài trực tiếp qua Cargo:
-# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.2 --locked --force
+# cargo install --git https://github.com/KirsiYin/code-guard.git --tag v0.14.3 --locked --force
 ```
 
 ### 0.3. Cấu hình `PATH` & đảm bảo GUI IDE nhận lệnh `codeguard`
