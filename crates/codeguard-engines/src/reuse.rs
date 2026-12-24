@@ -11,7 +11,11 @@ pub struct SymbolIndex {
 impl SymbolIndex {
     pub fn build(files: &[ScannedFile]) -> Self {
         let analyses: Vec<FileAstAnalysis> = files.par_iter().map(analyze_file_ast).collect();
+        Self::build_from_analyses(analyses)
+    }
 
+    /// Build `SymbolIndex` from pre-extracted `FileAstAnalysis` entries (single-pass audit).
+    pub fn build_from_analyses(analyses: Vec<FileAstAnalysis>) -> Self {
         let mut ident_files: HashMap<&str, Vec<&str>> = HashMap::new();
         for a in &analyses {
             for ident in a.ident_counts.keys() {
@@ -40,6 +44,19 @@ impl SymbolIndex {
         });
 
         Self { symbols, analyses }
+    }
+
+    /// Assemble a compact `SymbolIndex` (empty `analyses`) from pre-extracted symbol entries.
+    pub fn from_symbols(mut symbols: Vec<SymbolInfo>) -> Self {
+        symbols.sort_by(|a, b| {
+            b.usage_count
+                .cmp(&a.usage_count)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        Self {
+            symbols,
+            analyses: Vec::new(),
+        }
     }
 
     /// Release per-file AST `ident_counts` analyses (~40-60 MB) when only symbol search is needed

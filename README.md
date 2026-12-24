@@ -3,7 +3,7 @@
 Single-binary, plug-and-play **MCP Server + Hook CLI** written in Rust for multi-IDE, multi-CLI, and multi-stack repositories (`.NET/C#`, `TypeScript/Vue/React`, `Python`, `Go`, `PHP`, `Rust`).
 
 ## Why?
-- **Cold-start ~5–15ms** for IDE hooks (`pre-edit` / `post-edit`), zero runtime dependencies (`node_modules` / Python not required).
+- **Cold-start ~5–15ms** for IDE hooks (`pre-edit` / `post-edit`), zero runtime dependencies (`node_modules` / Python not required); `Stop` hook runs in fast changed-file mode (`check_changed_stop`, skipping repo-wide deadcode/duplicate while `pre-commit`/`pre-push`/`codeguard_final_verify` enforce full checks) and MCP `serve` maintains an incremental `(len, mtime)` session cache.
 - **Multi-language built-in engines (7 Tree-sitter grammars):** Declarative YAML Hardcode/Convention Scanner, **Template Blueprints** (`required_patterns`, `forbidden_patterns`, `max_lines`, `golden_file`), **Tree-sitter AST Architecture Boundaries** (`forbid_imports`, runtime **`import-cycle`** detection), **File & AST Symbol Naming Conventions**, **Complexity & Structure Ratchet** (`max_cc`, `max_nesting`, `max_fn_lines`, `max_params`, `max_file_lines`, `max_imports`, `max_nested_callbacks`, `dir_fanout`), **AI Hygiene & Anti-Test-Gaming Guard** (`no-swallowed-error`, `no-double-assertion`, `no-secret-equality`, opt-in `no-historical-comment`, AST `test-no-assertion` & `test-conditional-assertion`), **Symbol-level Module Import Graph Deadcode** (dead islands, facade re-exports, unused/unlisted npm deps, C# partial-class & static methods, Docker/CI/manifest entrypoint harvester), and **Baker Token-Stream Duplicate Detector** (`strict` / `mild` / `weak`, function-boundary isolated, plus tiny `duplicate-helper` detection).
 - **Native Linter & Tool Config Inheritance (`inherit_tool_configs: sync | delegate | off`):** Automatically inherits thresholds, disables (`"off"`), and ignore patterns from **Oxlint** (`.oxlintrc.json`), **ESLint** (`.eslintrc.*`, `eslint.config.*`, `.eslintignore`, plus `codeguard sync-config` cache via `eslint --print-config`), **Biome**, **`.jscpd.json`**, **`knip.json`**, **Ruff/Flake8**, **Clippy**, **GolangCI**, and **`.editorconfig`** — plus custom external linters via `extra_checks` (`--deep`).
 - **Brownfield Ratchet Mode (Shrink-Only):** Snapshot existing legacy debt into `.codeguard/baseline.json` so you block **100% of NEW violations**, automatically report resolved stale baseline entries (`--strict-baseline` to enforce shrinking), and generate both `pre-commit` + `pre-push` Git hooks.
@@ -18,7 +18,7 @@ Prebuilt release binaries are published automatically via GitHub Releases for **
 curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash
 
 # Pin a specific release tag:
-curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version v0.14.3
+curl -fsSL https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.sh | bash -s -- --version vX.Y.Z
 
 # macOS/Linux GUI IDE tip (if Antigravity/Cursor doesn't inherit ~/.local/bin in PATH):
 # sudo ln -sf "$HOME/.local/bin/codeguard" /usr/local/bin/codeguard

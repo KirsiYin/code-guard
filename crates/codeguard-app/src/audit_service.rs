@@ -8,13 +8,19 @@ use codeguard_domain::models::{
     AuditOptions, AuditReport, Issue, ScannedFile, Severity, WorkspaceStats,
 };
 use codeguard_domain::util::{GlobSet, build_globset, is_excluded_build_path, normalize_rel_path};
-use codeguard_engines::ast::check_dir_fanout;
+use codeguard_engines::ast::{FileAstAnalysis, analyze_file_ast_with_parsed, check_dir_fanout};
 use codeguard_engines::constants::{ConstantIndex, check_file_constants};
 use codeguard_engines::deadcode::detect_deadcode;
-use codeguard_engines::duplicate::detect_duplicates;
-use codeguard_engines::import_graph::ModuleGraph;
+use codeguard_engines::duplicate::{
+    DuplicateFilter, FileDuplicateData, detect_duplicates_from_extracted,
+    extract_file_duplicate_data_with_parsed,
+};
+use codeguard_engines::import_graph::{
+    FileImportExtraction, ModuleGraph, extract_file_imports_with_parsed,
+};
 use codeguard_engines::naming::{check_file_name, check_file_symbol_naming};
-use codeguard_engines::pipeline::{analyze_files_parallel, analyze_single_file};
+use codeguard_engines::parser::ParsedFile;
+use codeguard_engines::pipeline::{analyze_single_file, analyze_single_file_with_parsed};
 use codeguard_engines::ratchet::apply_ratchet;
 use codeguard_engines::reuse::SymbolIndex;
 use codeguard_engines::rules::{
@@ -79,8 +85,18 @@ impl AuditService {
         opts: &AuditOptions,
     ) -> Result<AuditReport> {
         let start = Instant::now();
-        let plan = CategoryPlan::from_filter(opts.category_filter);
-        let all_files = collect_scoped_files(root, cfg, opts.workspace_filter);
+        let mut plan = CategoryPlan::from_filter(opts.category_filter);
+        if opts.skip_repo_graph {
+            plan.need_deadcode = false;
+            plan.need_duplicate = false;
+        }
+        let affected_workspaces = resolve_affected_workspaces(cfg, opts);
+        let all_files = collect_scoped_files(
+            root,
+            cfg,
+            opts.workspace_filter,
+            affected_workspaces.as_ref(),
+        );
         let tool_policies = load_all_workspace_tool_policies(root, cfg);
 
         let target_files: Vec<&ScannedFile> = all_files
@@ -88,28 +104,31 @@ impl AuditService {
             .filter(|f| file_matches_opts(f, opts))
             .collect();
 
-        let mut issues = Vec::new();
+        let mut pass = run_single_pass_audit(root, cfg, &all_files, opts, &plan, &tool_policies)?;
+        let mut issues = std::mem::take(&mut pass.single_issues);
         if plan.need_single_file {
-            issues.extend(run_single_file_phase(
+            issues.extend(run_dir_fanout_phase(cfg, &all_files, opts, &tool_policies));
+        }
+        if !opts.skip_repo_graph {
+            issues.extend(finalize_graph_phase(
                 root,
                 cfg,
                 &all_files,
-                &target_files,
+                opts,
+                &plan,
                 &tool_policies,
-            )?);
-            issues.extend(run_dir_fanout_phase(cfg, &all_files, opts, &tool_policies));
+                &mut pass,
+            ));
         }
-        issues.extend(run_graph_phase(
-            root,
-            cfg,
-            &all_files,
-            opts,
-            &plan,
-            &tool_policies,
-        ));
 
         let duplicates = if plan.need_duplicate {
-            let (dups, dup_issues) = run_duplicate_phase(cfg, &all_files, opts, &tool_policies);
+            let (dups, dup_issues) = finalize_duplicate_phase(
+                cfg,
+                &all_files,
+                opts,
+                &tool_policies,
+                pass.duplicate_items,
+            );
             issues.extend(dup_issues);
             dups
         } else {
@@ -117,50 +136,24 @@ impl AuditService {
         };
 
         if opts.include_deep {
-            let (_deep_results, deep_issues) = run_deep_checks(root, cfg, opts.workspace_filter);
+            let (_deep_results, deep_issues) = run_deep_checks(
+                root,
+                cfg,
+                opts.workspace_filter,
+                affected_workspaces.as_ref(),
+            );
             issues.extend(deep_issues);
         }
 
-        if let Some(allowed) = parse_category_filter(opts.category_filter) {
-            issues.retain(|i| allowed.contains(&i.category.to_string()));
-        }
-
-        let baseline_path = root.join(&cfg.baseline);
-        let baseline = load_baseline(&baseline_path);
-        let mut passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
-        let stale_baseline_count = compute_stale_baseline_count(baseline.as_ref(), &issues, opts);
-        if opts.strict_baseline && stale_baseline_count > 0 {
-            passed = false;
-        }
-
-        issues.sort_by(|a, b| {
-            a.in_baseline
-                .cmp(&b.in_baseline)
-                .then_with(|| a.severity.cmp(&b.severity))
-                .then_with(|| a.file.cmp(&b.file))
-                .then_with(|| a.line.cmp(&b.line))
-        });
-
-        let ws_stats = aggregate_workspace_stats(cfg, &target_files, &issues);
-        let top_rules = aggregate_top_rules(&issues);
-        let new_issues = issues.iter().filter(|i| !i.in_baseline).count();
-        let baseline_issues = issues.iter().filter(|i| i.in_baseline).count();
-
-        Ok(AuditReport {
-            root: root.to_string_lossy().to_string(),
-            mode: cfg.mode.clone(),
-            duration_ms: start.elapsed().as_millis(),
-            total_files: target_files.len(),
-            total_issues: issues.len(),
-            new_issues,
-            baseline_issues,
-            stale_baseline_count,
-            passed,
-            workspaces: ws_stats,
+        Ok(finalize_audit_report(
+            root,
+            cfg,
+            opts,
+            &target_files,
             issues,
             duplicates,
-            top_rules,
-        })
+            start.elapsed().as_millis(),
+        ))
     }
 
     pub fn final_verify(
@@ -201,6 +194,27 @@ impl AuditService {
         staged_only: bool,
         deep: bool,
     ) -> Result<Option<AuditReport>> {
+        Self::check_changed_with_mode(root, cfg, staged_only, deep, false)
+    }
+
+    /// Fast changed-files gate for IDE `Stop` hooks: checks all per-file rules, AST complexity,
+    /// templates, architecture, naming, unused imports, and cross-file `ConstantIndex` only across
+    /// workspaces touched by the diff, skipping expensive repo-wide deadcode/duplicate/graph parses.
+    pub fn check_changed_stop(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        deep: bool,
+    ) -> Result<Option<AuditReport>> {
+        Self::check_changed_with_mode(root, cfg, false, deep, true)
+    }
+
+    fn check_changed_with_mode(
+        root: &Path,
+        cfg: &CodeguardConfig,
+        staged_only: bool,
+        deep: bool,
+        skip_repo_graph: bool,
+    ) -> Result<Option<AuditReport>> {
         let changed = git_changed_files(root, staged_only);
         if changed.is_empty() && !deep {
             return Ok(None);
@@ -212,6 +226,7 @@ impl AuditService {
                 Some(&changed)
             },
             include_deep: deep,
+            skip_repo_graph,
             ..Default::default()
         };
         Ok(Some(Self::audit_repo(root, cfg, &opts)?))
@@ -615,7 +630,11 @@ fn compute_stale_baseline_count(
 ) -> usize {
     // Only evaluate stale baseline when the entire repo's files were scanned (no path/workspace/only_files filter).
     // When `--category` is given alone, evaluate staleness strictly within those filtered categories!
-    if opts.path_filter.is_some() || opts.workspace_filter.is_some() || opts.only_files.is_some() {
+    if opts.path_filter.is_some()
+        || opts.workspace_filter.is_some()
+        || opts.only_files.is_some()
+        || opts.skip_repo_graph
+    {
         return 0;
     }
     let Some(b) = baseline else { return 0 };
@@ -676,6 +695,52 @@ fn aggregate_workspace_stats(
         });
     }
     ws_stats
+}
+
+fn finalize_audit_report(
+    root: &Path,
+    cfg: &CodeguardConfig,
+    opts: &AuditOptions,
+    target_files: &[&ScannedFile],
+    mut issues: Vec<Issue>,
+    duplicates: Vec<codeguard_domain::models::DuplicateGroup>,
+    duration_ms: u128,
+) -> AuditReport {
+    if let Some(allowed) = parse_category_filter(opts.category_filter) {
+        issues.retain(|i| allowed.contains(&i.category.to_string()));
+    }
+    let baseline = load_baseline(&root.join(&cfg.baseline));
+    let mut passed = apply_ratchet(&mut issues, baseline.as_ref(), &cfg.mode);
+    let stale_baseline_count = compute_stale_baseline_count(baseline.as_ref(), &issues, opts);
+    if opts.strict_baseline && stale_baseline_count > 0 {
+        passed = false;
+    }
+    issues.sort_by(|a, b| {
+        a.in_baseline
+            .cmp(&b.in_baseline)
+            .then_with(|| a.severity.cmp(&b.severity))
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    let ws_stats = aggregate_workspace_stats(cfg, target_files, &issues);
+    let top_rules = aggregate_top_rules(&issues);
+    let new_issues = issues.iter().filter(|i| !i.in_baseline).count();
+    let baseline_issues = issues.iter().filter(|i| i.in_baseline).count();
+    AuditReport {
+        root: root.to_string_lossy().to_string(),
+        mode: cfg.mode.clone(),
+        duration_ms,
+        total_files: target_files.len(),
+        total_issues: issues.len(),
+        new_issues,
+        baseline_issues,
+        stale_baseline_count,
+        passed,
+        workspaces: ws_stats,
+        issues,
+        duplicates,
+        top_rules,
+    }
 }
 
 fn aggregate_top_rules(issues: &[Issue]) -> Vec<(String, usize)> {
@@ -977,21 +1042,86 @@ impl CategoryPlan {
     }
 }
 
+fn stack_family(stack: &str) -> String {
+    let s = stack.trim().to_lowercase();
+    match s.as_str() {
+        "ts-vue" | "vue-ts" | "vue" | "ts-react" | "react-ts" | "react" | "js-ts" | "ts" | "js"
+        | "typescript" | "javascript" | "nextjs" | "nuxt" | "node" | "svelte" | "angular" => {
+            "js-ts".into()
+        }
+        "dotnet" | "csharp" | "cs" | "aspnet" => "dotnet".into(),
+        "python" | "py" => "python".into(),
+        "go" | "golang" => "go".into(),
+        "php" | "laravel" => "php".into(),
+        "rust" | "rs" => "rust".into(),
+        _ => s,
+    }
+}
+
+fn resolve_affected_workspaces(
+    cfg: &CodeguardConfig,
+    opts: &AuditOptions,
+) -> Option<HashSet<String>> {
+    if opts
+        .workspace_filter
+        .is_some_and(|s| !s.is_empty() && s != "all")
+    {
+        return None;
+    }
+    let only = opts.only_files?;
+    if only.is_empty() {
+        return None;
+    }
+    let mut set = HashSet::new();
+    let mut families = HashSet::new();
+    for rel in only {
+        if let Some(ws) = find_workspace_for_rel_path(&cfg.workspaces, rel) {
+            set.insert(ws.name.clone());
+            if !opts.skip_repo_graph {
+                families.insert(stack_family(&ws.stack));
+            }
+        }
+    }
+    // When running full graph/deadcode/duplicate checks on changed files, include sibling
+    // workspaces sharing the same language/stack family (e.g. monorepo `packages/shared` + `apps/web`)
+    // so cross-workspace consumers are visible to ModuleGraph while still skipping unrelated stacks.
+    if !opts.skip_repo_graph && !families.is_empty() {
+        for ws in &cfg.workspaces {
+            if families.contains(&stack_family(&ws.stack)) {
+                set.insert(ws.name.clone());
+            }
+        }
+    }
+    // Always return `Some(set)` — even when empty (0 workspace files touched, e.g. only README.md),
+    // so callers skip scanning unrelated workspaces instead of falling back to a full-repo scan.
+    Some(set)
+}
+
 fn collect_scoped_files(
     root: &Path,
     cfg: &CodeguardConfig,
     workspace_filter: Option<&str>,
+    only_workspaces: Option<&HashSet<String>>,
 ) -> Vec<ScannedFile> {
-    let Some(ws_f) = workspace_filter.filter(|s| !s.is_empty() && *s != "all") else {
-        return collect_all_files(root, cfg);
-    };
-    let mut out = Vec::new();
-    for ws in &cfg.workspaces {
-        if ws.name.eq_ignore_ascii_case(ws_f) {
-            out.extend(collect_workspace_files(root, ws));
+    if let Some(ws_f) = workspace_filter.filter(|s| !s.is_empty() && *s != "all") {
+        let mut out = Vec::new();
+        for ws in &cfg.workspaces {
+            if ws.name.eq_ignore_ascii_case(ws_f) {
+                out.extend(collect_workspace_files(root, ws));
+            }
         }
+        return out;
     }
-    out
+    if let Some(ws_set) = only_workspaces {
+        let mut out = Vec::new();
+        for ws in &cfg.workspaces {
+            if ws_set.contains(&ws.name) {
+                out.extend(collect_workspace_files(root, ws));
+            }
+        }
+        return out;
+    }
+    collect_all_files(root, cfg)
 }
 
 fn resolve_single_ws_policy(
@@ -1009,45 +1139,157 @@ fn resolve_single_ws_policy(
     apply_tool_policy(cfg, &pol)
 }
 
-fn run_single_file_phase(
+struct WsAuditPolicy {
+    eff_cfg: CodeguardConfig,
+    disabled: HashSet<String>,
+    dup_filter: DuplicateFilter,
+}
+
+struct SinglePassOutput {
+    single_issues: Vec<Issue>,
+    import_extractions: Vec<FileImportExtraction>,
+    ast_analyses: Vec<FileAstAnalysis>,
+    duplicate_items: Vec<(usize, FileDuplicateData)>,
+}
+
+fn build_ws_audit_policies(
+    cfg: &CodeguardConfig,
+    opts: &AuditOptions,
+    tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+) -> (HashMap<String, WsAuditPolicy>, WsAuditPolicy) {
+    let split_dup = opts.workspace_filter.is_none()
+        && cfg.workspaces.len() > 1
+        && has_workspace_duplicate_overrides(cfg, tool_policies);
+
+    let mut fallback_cfg = cfg.clone();
+    if !split_dup {
+        if let Some(ws_f) = opts.workspace_filter {
+            if let Some(pol) = tool_policies.get(ws_f) {
+                fallback_cfg.duplicate = apply_tool_policy(cfg, pol).0.duplicate;
+            }
+        } else if let Some(pol) = tool_policies.values().next() {
+            fallback_cfg.duplicate = apply_tool_policy(cfg, pol).0.duplicate;
+        }
+    }
+    let default_pol = WsAuditPolicy {
+        dup_filter: DuplicateFilter::new(&fallback_cfg.duplicate.exclude_paths),
+        eff_cfg: fallback_cfg,
+        disabled: HashSet::new(),
+    };
+
+    let mut map = HashMap::new();
+    for (ws_name, pol) in tool_policies {
+        let (mut eff_cfg, dis) = apply_tool_policy(cfg, pol);
+        if !split_dup {
+            eff_cfg.duplicate = default_pol.eff_cfg.duplicate.clone();
+        }
+        let dup_filter = DuplicateFilter::new(&eff_cfg.duplicate.exclude_paths);
+        map.insert(
+            ws_name.clone(),
+            WsAuditPolicy {
+                eff_cfg,
+                disabled: dis.into_iter().collect(),
+                dup_filter,
+            },
+        );
+    }
+    (map, default_pol)
+}
+
+/// Unified single-pass parallel AST extraction: parses each needed source file **exactly once**
+/// and immediately drops its Tree-sitter tree before moving to the next file (keeps peak RAM flat
+/// while cutting multi-phase CPU by ~3-4x).
+fn run_single_pass_audit(
     root: &Path,
     cfg: &CodeguardConfig,
     all_files: &[ScannedFile],
-    target_files: &[&ScannedFile],
+    opts: &AuditOptions,
+    plan: &CategoryPlan,
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
-) -> Result<Vec<Issue>> {
-    let rules = AuditService::load_compiled_rules(root, cfg)?;
-    let const_index = if cfg.constants.enabled && cfg.constants.check_known_literals {
-        Some(ConstantIndex::build(all_files, &cfg.constants))
+) -> Result<SinglePassOutput> {
+    let rules = if plan.need_single_file {
+        AuditService::load_compiled_rules(root, cfg)?
     } else {
-        None
+        Vec::new()
     };
+    let const_index =
+        if plan.need_single_file && cfg.constants.enabled && cfg.constants.check_known_literals {
+            Some(ConstantIndex::build(all_files, &cfg.constants))
+        } else {
+            None
+        };
 
-    if tool_policies.is_empty() {
-        return Ok(analyze_files_parallel(
-            target_files,
-            cfg,
-            &rules,
-            const_index.as_ref(),
-        ));
-    }
+    let need_cycles =
+        !opts.skip_repo_graph && plan.need_single_file && cfg.architecture.check_import_cycles;
+    let need_graph = !opts.skip_repo_graph && (plan.need_deadcode || need_cycles);
+    let need_ast = !opts.skip_repo_graph && plan.need_deadcode;
+    let (ws_map, default_pol) = build_ws_audit_policies(cfg, opts, tool_policies);
 
-    let mut by_ws: HashMap<&str, Vec<&ScannedFile>> = HashMap::new();
-    for &f in target_files {
-        by_ws.entry(f.workspace.as_str()).or_default().push(f);
-    }
-    let mut out = Vec::new();
-    for (ws_name, ws_files) in by_ws {
-        let (eff_cfg, disabled) = tool_policies
-            .get(ws_name)
-            .map(|p| apply_tool_policy(cfg, p))
-            .unwrap_or_else(|| (cfg.clone(), Vec::new()));
-        let mut ws_issues =
-            analyze_files_parallel(&ws_files, &eff_cfg, &rules, const_index.as_ref());
-        if !disabled.is_empty() {
-            ws_issues.retain(|i| !disabled.contains(&i.rule_id));
+    let per_file: Vec<_> = all_files
+        .par_iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            let pol = ws_map.get(f.workspace.as_str()).unwrap_or(&default_pol);
+            let want_single = plan.need_single_file && file_matches_opts(f, opts);
+            let want_dup = plan.need_duplicate
+                && pol.eff_cfg.duplicate.enabled
+                && pol.dup_filter.is_candidate(f);
+
+            if !want_single && !need_graph && !need_ast && !want_dup {
+                return (Vec::new(), None, None, None);
+            }
+
+            let parsed = ParsedFile::parse(f);
+            let single = if want_single {
+                let mut iss = analyze_single_file_with_parsed(
+                    f,
+                    &parsed,
+                    &pol.eff_cfg,
+                    &rules,
+                    const_index.as_ref(),
+                    opts.skip_repo_graph && pol.eff_cfg.deadcode.enabled,
+                );
+                if !pol.disabled.is_empty() {
+                    iss.retain(|i| !pol.disabled.contains(&i.rule_id));
+                }
+                iss
+            } else {
+                Vec::new()
+            };
+            let imp = need_graph.then(|| extract_file_imports_with_parsed(f, &parsed));
+            let ast = need_ast.then(|| analyze_file_ast_with_parsed(f, &parsed));
+            let dup = want_dup.then(|| {
+                (
+                    idx,
+                    extract_file_duplicate_data_with_parsed(
+                        idx as u32,
+                        f,
+                        &parsed,
+                        &pol.eff_cfg.duplicate,
+                    ),
+                )
+            });
+            (single, imp, ast, dup)
+        })
+        .collect();
+
+    let mut out = SinglePassOutput {
+        single_issues: Vec::new(),
+        import_extractions: Vec::new(),
+        ast_analyses: Vec::new(),
+        duplicate_items: Vec::new(),
+    };
+    for (s, i, a, d) in per_file {
+        out.single_issues.extend(s);
+        if let Some(imp) = i {
+            out.import_extractions.push(imp);
         }
-        out.extend(ws_issues);
+        if let Some(ast) = a {
+            out.ast_analyses.push(ast);
+        }
+        if let Some(dup) = d {
+            out.duplicate_items.push(dup);
+        }
     }
     Ok(out)
 }
@@ -1076,20 +1318,23 @@ fn run_dir_fanout_phase(
     out
 }
 
-fn run_graph_phase(
+fn finalize_graph_phase(
     root: &Path,
     cfg: &CodeguardConfig,
     all_files: &[ScannedFile],
     opts: &AuditOptions,
     plan: &CategoryPlan,
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+    pass: &mut SinglePassOutput,
 ) -> Vec<Issue> {
     let need_cycles = plan.need_single_file && cfg.architecture.check_import_cycles;
     if !plan.need_deadcode && !need_cycles {
         return Vec::new();
     }
     let external_refs = harvest_external_refs(root, cfg);
-    let graph = ModuleGraph::build(all_files, &external_refs);
+    let import_extractions = std::mem::take(&mut pass.import_extractions);
+    let ast_analyses = std::mem::take(&mut pass.ast_analyses);
+    let graph = ModuleGraph::build_from_extractions(all_files, import_extractions, &external_refs);
     let mut out = Vec::new();
     if plan.need_deadcode {
         out.extend(run_deadcode_phase(
@@ -1099,6 +1344,7 @@ fn run_graph_phase(
             tool_policies,
             &external_refs,
             &graph,
+            ast_analyses,
         ));
     }
     if need_cycles {
@@ -1114,8 +1360,9 @@ fn run_deadcode_phase(
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
     external_refs: &codeguard_domain::models::ExternalRefs,
     graph: &ModuleGraph,
+    ast_analyses: Vec<FileAstAnalysis>,
 ) -> Vec<Issue> {
-    let sym_index = SymbolIndex::build(all_files);
+    let sym_index = SymbolIndex::build_from_analyses(ast_analyses);
     let mut merged_dead = cfg.deadcode.clone();
     let mut disabled_by_ws: HashMap<&str, HashSet<String>> = HashMap::new();
     for (ws_name, pol) in tool_policies {
@@ -1167,28 +1414,32 @@ fn has_workspace_duplicate_overrides(
     })
 }
 
-fn run_duplicate_phase(
+fn finalize_duplicate_phase(
     cfg: &CodeguardConfig,
     all_files: &[ScannedFile],
     opts: &AuditOptions,
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
+    duplicate_items: Vec<(usize, FileDuplicateData)>,
 ) -> (Vec<codeguard_domain::models::DuplicateGroup>, Vec<Issue>) {
     let (mut duplicates, dup_issues) = if opts.workspace_filter.is_none()
         && cfg.workspaces.len() > 1
         && has_workspace_duplicate_overrides(cfg, tool_policies)
     {
-        let mut by_ws: HashMap<&str, Vec<&ScannedFile>> = HashMap::new();
-        for f in all_files {
-            by_ws.entry(f.workspace.as_str()).or_default().push(f);
+        let mut by_ws: HashMap<&str, Vec<FileDuplicateData>> = HashMap::new();
+        for (idx, item) in duplicate_items {
+            by_ws
+                .entry(all_files[idx].workspace.as_str())
+                .or_default()
+                .push(item);
         }
         let mut all_groups = Vec::new();
         let mut all_issues = Vec::new();
-        for (ws_name, ws_files) in by_ws {
+        for (ws_name, ws_items) in by_ws {
             let eff_dup = tool_policies
                 .get(ws_name)
                 .map(|p| apply_tool_policy(cfg, p).0.duplicate)
                 .unwrap_or_else(|| cfg.duplicate.clone());
-            let (g, i) = detect_duplicates(&ws_files, &eff_dup, opts);
+            let (g, i) = detect_duplicates_from_extracted(all_files, ws_items, &eff_dup, opts);
             all_groups.extend(g);
             all_issues.extend(i);
         }
@@ -1202,7 +1453,8 @@ fn run_duplicate_phase(
         } else if let Some(pol) = tool_policies.values().next() {
             eff_dup = apply_tool_policy(cfg, pol).0.duplicate;
         }
-        detect_duplicates(all_files, &eff_dup, opts)
+        let items: Vec<FileDuplicateData> = duplicate_items.into_iter().map(|(_, d)| d).collect();
+        detect_duplicates_from_extracted(all_files, items, &eff_dup, opts)
     };
 
     if let Some(pf) = opts.path_filter {

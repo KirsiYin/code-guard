@@ -540,10 +540,12 @@ function unusedPrivateFn() { return 1; }
     assert!(ratchet_issues[0].in_baseline);
     assert!(!apply_ratchet(&mut ratchet_issues, Some(&base), "strict"));
 
-    // Unified pipeline executes across files
+    // Unified pipeline executes across files via single-pass ParsedFile
     let cfg = minimal_cfg();
     let compiled = compile_rules(&cfg, vec![]);
-    let _pipe_issues = analyze_files_parallel(&[f1], &cfg, &compiled, None);
+    let parsed_f1 = ParsedFile::parse(&f1);
+    let _pipe_issues =
+        analyze_single_file_with_parsed(&f1, &parsed_f1, &cfg, &compiled, None, false);
 
     // Template AST imports across Python, Go, PHP, Rust
     for (name, lang, src) in [

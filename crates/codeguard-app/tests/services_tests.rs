@@ -910,3 +910,338 @@ fn p2_check_changed_fast_catches_bulk_script_edits() {
         "src/App.vue"
     );
 }
+
+#[test]
+fn cpu_perf_phase1_and_phase2_scoped_stop_and_incremental_session_cache() {
+    use std::process::Command;
+
+    let tmp = TempRepo::new("cpu_perf_opt");
+    let r = tmp.path();
+    Command::new("git")
+        .args(["init"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "ci@test.local"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "CI"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+
+    // Two workspaces: `fe` (TS) and `be` (C#)
+    fs::create_dir_all(r.join("fe/src")).unwrap();
+    fs::create_dir_all(r.join("be/src")).unwrap();
+    fs::write(r.join("fe/package.json"), r#"{"name":"fe"}"#).unwrap();
+    fs::write(
+        r.join("fe/src/constants.ts"),
+        "export enum OrderStatus {\n  Approved = 'ORDER_APPROVED_V1',\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("fe/src/main.ts"),
+        "import { OrderStatus } from './constants';\nexport function run() { return OrderStatus.Approved; }\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("be/Api.csproj"),
+        "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+    )
+    .unwrap();
+    fs::write(
+        r.join("be/src/Service.cs"),
+        "namespace Api;\npublic class Service { public int Run() => 1; }\n",
+    )
+    .unwrap();
+    fs::write(r.join("README.md"), "# Demo\n").unwrap();
+
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-m", "init"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+
+    let mut cfg = GovernanceService::load_config(r).unwrap();
+    cfg.workspaces = vec![
+        codeguard_domain::config::WorkspaceConfig {
+            name: "fe".into(),
+            root: "fe".into(),
+            stack: "js-ts".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+        codeguard_domain::config::WorkspaceConfig {
+            name: "be".into(),
+            root: "be".into(),
+            stack: "dotnet".into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: vec![],
+            ignore_paths: vec![],
+        },
+    ];
+
+    // 1. Incremental WorkspaceSession cache:
+    //    Cold build parses all 3 source files; non-source edit reparses 0; 1-file edit reparses 1!
+    let mut sess = WorkspaceSession::new();
+    sess.ensure_fresh(r, &cfg);
+    assert_eq!(sess.total_files, 3);
+    assert_eq!(sess.last_refresh_reparsed_files(), 3);
+
+    // Non-source edit changes git signature but must reparse 0 source files
+    fs::write(r.join("README.md"), "# Demo updated\n").unwrap();
+    sess.reset_refresh_debounce();
+    sess.ensure_fresh(r, &cfg);
+    assert_eq!(
+        sess.last_refresh_reparsed_files(),
+        0,
+        "non-source git change must not reparse source files"
+    );
+
+    // Modify 1 TS file: adds an unused import, a known-constant literal, and a new exported symbol
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(
+        r.join("fe/src/main.ts"),
+        "import { UnusedThing } from './constants';\nexport function brandNewHelper(s: string) { return s === 'ORDER_APPROVED_V1'; }\n",
+    )
+    .unwrap();
+    sess.reset_refresh_debounce();
+    sess.ensure_fresh(r, &cfg);
+    assert_eq!(
+        sess.last_refresh_reparsed_files(),
+        1,
+        "1 modified source file must trigger incremental reparse of exactly 1 file"
+    );
+    assert!(
+        !sess
+            .sym_index
+            .as_ref()
+            .unwrap()
+            .search("brandNewHelper", None, None, 5)
+            .is_empty(),
+        "incremental refresh must expose newly added exported symbol"
+    );
+
+    // 2. Phase 1: check_changed_stop skips repo-wide graph/deadcode/duplicate, scopes to `fe` only,
+    //    yet still catches ast.known-constant-literal and ast.unused-import on the changed file!
+    let stop_rep = AuditService::check_changed_stop(r, &cfg, false)
+        .unwrap()
+        .expect("expected stop report for dirty fe/src/main.ts");
+    assert_eq!(stop_rep.total_files, 1);
+    let be_stats = stop_rep.workspaces.iter().find(|w| w.name == "be").unwrap();
+    assert_eq!(
+        be_stats.files_scanned, 0,
+        "untouched backend workspace must not be scanned"
+    );
+    assert!(
+        stop_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "ast.known-constant-literal"),
+        "stop hook must keep cross-file ast.known-constant-literal"
+    );
+    assert!(
+        stop_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "ast.unused-import"),
+        "stop hook must keep single-file ast.unused-import"
+    );
+    assert!(
+        !stop_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.unused-export" || i.rule_id == "builtin.duplicate-block"),
+        "stop hook must skip expensive repo-wide deadcode/duplicate passes"
+    );
+
+    // Delete 1 file and confirm incremental cache removes its symbols cleanly
+    fs::remove_file(r.join("be/src/Service.cs")).unwrap();
+    sess.reset_refresh_debounce();
+    sess.ensure_fresh(r, &cfg);
+    assert_eq!(sess.total_files, 2);
+    assert!(
+        sess.sym_index
+            .as_ref()
+            .unwrap()
+            .search("Service", None, Some("be"), 5)
+            .is_empty(),
+        "deleted file symbols must be evicted incrementally"
+    );
+}
+
+#[test]
+fn v0142_review_regressions_non_ws_diff_monorepo_siblings_and_stop_stale_baseline() {
+    use codeguard_app::governance_service::GovernanceService;
+    use std::process::Command;
+
+    let tmp = TempRepo::new("v0142_regressions");
+    let r = tmp.path();
+    Command::new("git")
+        .args(["init"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "ci@test.local"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "CI"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+
+    // Monorepo with 2 same-stack JS/TS workspaces (`shared` + `web`) and 1 separate `be` (.NET)
+    fs::create_dir_all(r.join("packages/shared/src")).unwrap();
+    fs::create_dir_all(r.join("apps/web/src")).unwrap();
+    fs::create_dir_all(r.join("be/src")).unwrap();
+    fs::write(
+        r.join("packages/shared/src/util.ts"),
+        "export function sharedHelper(v: number) { return v + 1; }\nexport function deadExport(v: number) { return v + 2; }\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("apps/web/src/main.ts"),
+        "import { sharedHelper } from '../../../packages/shared/src/util';\nconsole.info(sharedHelper(1));\n",
+    )
+    .unwrap();
+    fs::write(
+        r.join("be/src/App.cs"),
+        "namespace Be;\npublic class App { public int Run() => 1; }\n",
+    )
+    .unwrap();
+    fs::write(r.join("README.md"), "# Mono\n").unwrap();
+
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-m", "init"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+
+    let mk_ws = |name: &str, root: &str, stack: &str, extra: Vec<String>| {
+        codeguard_domain::config::WorkspaceConfig {
+            name: name.into(),
+            root: root.into(),
+            stack: stack.into(),
+            solution: None,
+            golden_examples: BTreeMap::new(),
+            reuse_roots: vec![],
+            standards_docs: vec![],
+            extra_checks: extra,
+            ignore_paths: vec![],
+        }
+    };
+    let mut cfg = GovernanceService::load_config(r).unwrap();
+    cfg.workspaces = vec![
+        mk_ws("shared", "packages/shared", "js-ts", vec!["exit 1".into()]),
+        mk_ws("web", "apps/web", "ts-vue", vec!["exit 1".into()]),
+        mk_ws("be", "be", "dotnet", vec!["exit 1".into()]),
+    ];
+    // Persist .codeguard.yml & snapshot baseline (captures deadExport in shared), then commit so repo is clean
+    fs::write(
+        r.join(".codeguard.yml"),
+        yaml_serde::to_string(&cfg).unwrap(),
+    )
+    .unwrap();
+    GovernanceService::snapshot_baseline(r).unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(r)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-m", "baseline"])
+        .current_dir(r)
+        .output()
+        .unwrap();
+
+    // Regression #4a: `check_changed_stop(..., deep=true)` on clean repo must NOT report baseline deadcode as stale
+    let mut clean_cfg = cfg.clone();
+    for w in &mut clean_cfg.workspaces {
+        w.extra_checks = vec!["true".into()];
+    }
+    let clean_stop = AuditService::check_changed_stop(r, &clean_cfg, true)
+        .unwrap()
+        .expect("deep=true returns report on clean repo");
+    assert_eq!(
+        clean_stop.stale_baseline_count, 0,
+        "skip_repo_graph must never mark skipped deadcode/duplicate baseline entries as stale"
+    );
+
+    // Regression #1: editing ONLY README.md (outside all workspaces) must scan 0 workspace files
+    // and skip extra_checks even when deep=true (would fail if `exit 1` ran!).
+    fs::write(r.join("README.md"), "# Mono updated\n").unwrap();
+    let readme_stop = AuditService::check_changed_stop(r, &cfg, true)
+        .unwrap()
+        .expect("dirty README returns empty scoped report");
+    assert_eq!(readme_stop.total_files, 0);
+    assert!(
+        readme_stop.workspaces.iter().all(|w| w.files_scanned == 0),
+        "non-workspace edit must scan 0 files across all workspaces"
+    );
+    assert!(
+        readme_stop.passed,
+        "non-workspace edit must not execute workspace extra_checks"
+    );
+
+    // Regression #2: editing `packages/shared/src/util.ts` and running full `check_changed`
+    // must include sibling same-stack workspace `apps/web` so `sharedHelper` is NOT flagged dead,
+    // while still skipping unrelated stack `be`!
+    fs::write(
+        r.join("packages/shared/src/util.ts"),
+        "export function sharedHelper(v: number) { return v + 10; }\nexport function deadExport(v: number) { return v + 2; }\n",
+    )
+    .unwrap();
+    let changed_rep = AuditService::check_changed(r, &cfg, false, false)
+        .unwrap()
+        .expect("dirty shared/util.ts report");
+    assert!(
+        !changed_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "builtin.unused-export" && i.message.contains("sharedHelper")),
+        "sibling same-stack consumer in apps/web must prevent false unused-export on sharedHelper: {:?}",
+        changed_rep.issues
+    );
+
+    // Regression #4b: when deadcode.enabled=false, check_changed_stop must NOT emit ast.unused-import
+    fs::write(
+        r.join("packages/shared/src/util.ts"),
+        "import { ghost } from './nope';\nexport function sharedHelper(v: number) { return v + 10; }\n",
+    )
+    .unwrap();
+    let mut no_dead_cfg = cfg;
+    no_dead_cfg.deadcode.enabled = false;
+    let stop_no_dead = AuditService::check_changed_stop(r, &no_dead_cfg, false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !stop_no_dead
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "ast.unused-import"),
+        "check_changed_stop must respect deadcode.enabled=false"
+    );
+}

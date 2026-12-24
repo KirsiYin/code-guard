@@ -1,7 +1,23 @@
 use codeguard_domain::models::ScannedFile;
 use codeguard_domain::util::truncate_str;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use tree_sitter::{Language, Node, Parser, Tree};
+
+thread_local! {
+    static TL_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+}
+
+/// Parse source text with a reusable thread-local Tree-sitter `Parser`, avoiding repeated
+/// C-heap parser allocations across thousands of files.
+pub fn parse_with_thread_local(src: &str, language: &Language) -> Option<Tree> {
+    TL_PARSER.with(|cell| {
+        let mut parser = cell.borrow_mut();
+        parser.reset();
+        parser.set_language(language).ok()?;
+        parser.parse(src, None)
+    })
+}
 
 /// One parsed source block (the whole file for standard languages, or one `<script>` block in Vue SFC).
 pub struct ParsedBlock<'a> {
@@ -21,34 +37,28 @@ impl<'a> ParsedFile<'a> {
         let mut blocks = Vec::new();
         if file.lang == "vue" {
             let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-            let mut parser = Parser::new();
-            if parser.set_language(&lang).is_ok() {
-                for (line_offset, script_src) in extract_vue_script_blocks(&file.content) {
-                    if let Some(tree) = parser.parse(&script_src, None) {
-                        blocks.push(ParsedBlock {
-                            src: Cow::Owned(script_src),
-                            lang: "ts",
-                            line_offset,
-                            tree,
-                        });
-                    }
+            for (line_offset, script_src) in extract_vue_script_blocks(&file.content) {
+                if let Some(tree) = parse_with_thread_local(&script_src, &lang) {
+                    blocks.push(ParsedBlock {
+                        src: Cow::Owned(script_src),
+                        lang: "ts",
+                        line_offset,
+                        tree,
+                    });
                 }
             }
             return Self { blocks };
         }
 
-        if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-            let mut parser = Parser::new();
-            if parser.set_language(&language).is_ok()
-                && let Some(tree) = parser.parse(&file.content, None)
-            {
-                blocks.push(ParsedBlock {
-                    src: Cow::Borrowed(&file.content),
-                    lang: file.lang,
-                    line_offset: 0,
-                    tree,
-                });
-            }
+        if let Some(language) = language_for_file(&file.rel_path, file.lang)
+            && let Some(tree) = parse_with_thread_local(&file.content, &language)
+        {
+            blocks.push(ParsedBlock {
+                src: Cow::Borrowed(&file.content),
+                lang: file.lang,
+                line_offset: 0,
+                tree,
+            });
         }
         Self { blocks }
     }

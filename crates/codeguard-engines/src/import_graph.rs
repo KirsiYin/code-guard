@@ -1,4 +1,4 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
+use crate::parser::{ParsedFile, node_text};
 use codeguard_domain::models::{
     AuditOptions, Category, ExternalRefs, Issue, ScannedFile, Severity,
 };
@@ -6,7 +6,7 @@ use codeguard_domain::util::fingerprint;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 #[derive(Debug, Clone)]
 pub enum ImportedNames {
@@ -56,7 +56,7 @@ pub struct ModuleGraph {
 /// `(specifier, imported_names, is_type_only)`
 type SpecifierEntry = (String, ImportedNames, bool);
 
-struct FileImportExtraction {
+pub struct FileImportExtraction {
     rel_path: String,
     specifiers: Vec<SpecifierEntry>,
     reexport_specifiers: Vec<(String, ImportedNames)>,
@@ -66,15 +66,27 @@ struct FileImportExtraction {
 
 impl ModuleGraph {
     pub fn build(files: &[ScannedFile], external_refs: &ExternalRefs) -> Self {
+        let extractions: Vec<FileImportExtraction> =
+            files.par_iter().map(extract_file_imports).collect();
+        Self::build_from_extractions(files, extractions, external_refs)
+    }
+
+    /// Build `ModuleGraph` from pre-extracted `FileImportExtraction` entries (single-pass audit).
+    pub fn build_from_extractions(
+        files: &[ScannedFile],
+        extractions: Vec<FileImportExtraction>,
+        external_refs: &ExternalRefs,
+    ) -> Self {
         let file_set: HashSet<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
         let file_list: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
         let ws_by_file: HashMap<&str, &str> = files
             .iter()
             .map(|f| (f.rel_path.as_str(), f.workspace.as_str()))
             .collect();
-
-        let extractions: Vec<FileImportExtraction> =
-            files.par_iter().map(extract_file_imports).collect();
+        let lang_by_file: HashMap<&str, &str> = files
+            .iter()
+            .map(|f| (f.rel_path.as_str(), f.lang))
+            .collect();
 
         let rctx = ResolveCtx {
             file_set: &file_set,
@@ -82,87 +94,93 @@ impl ModuleGraph {
             ws_by_file: &ws_by_file,
             external_refs,
         };
-        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-        let mut value_edges: HashMap<String, Vec<String>> = HashMap::new();
-        let mut edge_imports: HashMap<(String, String), ImportedNames> = HashMap::new();
-        let mut reexport_edges: HashMap<String, Vec<(String, ImportedNames)>> = HashMap::new();
-        let mut external_packages: HashSet<String> = HashSet::new();
-        let mut external_packages_by_ws: HashMap<String, HashMap<String, String>> = HashMap::new();
-        let mut barrel_files: HashSet<String> = HashSet::new();
+        let mut graph = Self {
+            edges: HashMap::new(),
+            value_edges: HashMap::new(),
+            edge_imports: HashMap::new(),
+            reexport_edges: HashMap::new(),
+            external_packages: HashSet::new(),
+            external_packages_by_ws: HashMap::new(),
+            barrel_files: HashSet::new(),
+        };
 
         for ext in extractions {
-            if ext.has_reexport && !ext.has_own_logic {
-                barrel_files.insert(ext.rel_path.clone());
-            }
-            let lang = files
-                .iter()
-                .find(|f| f.rel_path == ext.rel_path)
-                .map(|f| f.lang)
-                .unwrap_or("other");
-            let ws_name = ws_by_file.get(ext.rel_path.as_str()).copied().unwrap_or("");
-            let mut resolved = Vec::new();
-            let mut resolved_val = Vec::new();
-            for (spec, imported_names, is_type_only) in ext.specifiers {
-                match resolve_specifier(
-                    &ext.rel_path,
-                    lang,
-                    &spec,
-                    &file_set,
-                    &file_list,
-                    &ws_by_file,
-                    external_refs,
-                ) {
-                    ResolvedImport::Local(targets) => {
-                        for t in targets {
-                            if t != ext.rel_path {
-                                if !resolved.contains(&t) {
-                                    resolved.push(t.clone());
-                                }
-                                if !is_type_only && !resolved_val.contains(&t) {
-                                    resolved_val.push(t.clone());
-                                }
-                                edge_imports
-                                    .entry((ext.rel_path.clone(), t))
-                                    .and_modify(|cur| cur.merge(imported_names.clone()))
-                                    .or_insert_with(|| imported_names.clone());
-                            }
-                        }
-                    }
-                    ResolvedImport::ExternalPkg(pkg) => {
-                        external_packages.insert(pkg.clone());
-                        if !ws_name.is_empty()
-                            && !codeguard_domain::config::is_test_path(&ext.rel_path)
-                        {
-                            external_packages_by_ws
-                                .entry(ws_name.to_string())
-                                .or_default()
-                                .entry(pkg)
-                                .or_insert_with(|| ext.rel_path.clone());
-                        }
-                    }
-                    ResolvedImport::None => {}
-                }
-            }
-            record_reexport_edges(
-                &ext.rel_path,
-                lang,
-                ext.reexport_specifiers,
-                &rctx,
-                &mut reexport_edges,
-            );
-            value_edges.insert(ext.rel_path.clone(), resolved_val);
-            edges.insert(ext.rel_path, resolved);
+            graph.ingest_extraction(ext, &lang_by_file, &rctx);
         }
 
-        Self {
-            edges,
-            value_edges,
-            edge_imports,
-            reexport_edges,
-            external_packages,
-            external_packages_by_ws,
-            barrel_files,
+        graph
+    }
+
+    fn ingest_extraction(
+        &mut self,
+        ext: FileImportExtraction,
+        lang_by_file: &HashMap<&str, &str>,
+        rctx: &ResolveCtx<'_>,
+    ) {
+        if ext.has_reexport && !ext.has_own_logic {
+            self.barrel_files.insert(ext.rel_path.clone());
         }
+        let lang = lang_by_file
+            .get(ext.rel_path.as_str())
+            .copied()
+            .unwrap_or("other");
+        let ws_name = rctx
+            .ws_by_file
+            .get(ext.rel_path.as_str())
+            .copied()
+            .unwrap_or("");
+        let mut resolved = Vec::new();
+        let mut resolved_val = Vec::new();
+        for (spec, imported_names, is_type_only) in ext.specifiers {
+            match resolve_specifier(
+                &ext.rel_path,
+                lang,
+                &spec,
+                rctx.file_set,
+                rctx.file_list,
+                rctx.ws_by_file,
+                rctx.external_refs,
+            ) {
+                ResolvedImport::Local(targets) => {
+                    for t in targets {
+                        if t == ext.rel_path {
+                            continue;
+                        }
+                        if !resolved.contains(&t) {
+                            resolved.push(t.clone());
+                        }
+                        if !is_type_only && !resolved_val.contains(&t) {
+                            resolved_val.push(t.clone());
+                        }
+                        self.edge_imports
+                            .entry((ext.rel_path.clone(), t))
+                            .and_modify(|cur| cur.merge(imported_names.clone()))
+                            .or_insert_with(|| imported_names.clone());
+                    }
+                }
+                ResolvedImport::ExternalPkg(pkg) => {
+                    self.external_packages.insert(pkg.clone());
+                    if !ws_name.is_empty() && !codeguard_domain::config::is_test_path(&ext.rel_path)
+                    {
+                        self.external_packages_by_ws
+                            .entry(ws_name.to_string())
+                            .or_default()
+                            .entry(pkg)
+                            .or_insert_with(|| ext.rel_path.clone());
+                    }
+                }
+                ResolvedImport::None => {}
+            }
+        }
+        record_reexport_edges(
+            &ext.rel_path,
+            lang,
+            ext.reexport_specifiers,
+            rctx,
+            &mut self.reexport_edges,
+        );
+        self.value_edges.insert(ext.rel_path.clone(), resolved_val);
+        self.edges.insert(ext.rel_path, resolved);
     }
 
     /// Detect runtime circular import cycles (ignoring TS `import type` edges) via Tarjan's SCC.
@@ -435,6 +453,15 @@ fn extract_ts_reexport_names(stmt: Node, src: &[u8]) -> ImportedNames {
 }
 
 fn extract_file_imports(file: &ScannedFile) -> FileImportExtraction {
+    let parsed = ParsedFile::parse(file);
+    extract_file_imports_with_parsed(file, &parsed)
+}
+
+/// Extract module imports/re-exports from a pre-parsed `ParsedFile` (zero extra Tree-sitter parses).
+pub fn extract_file_imports_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+) -> FileImportExtraction {
     let mut sink = ImportSink {
         specifiers: Vec::new(),
         reexport_specifiers: Vec::new(),
@@ -442,13 +469,17 @@ fn extract_file_imports(file: &ScannedFile) -> FileImportExtraction {
         has_own_logic: false,
     };
 
-    if file.lang == "vue" {
-        let ts_lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (_, script_src) in extract_vue_script_blocks(&file.content) {
-            parse_imports_in_source(&script_src, ts_lang.clone(), "ts", &mut sink);
+    for block in &parsed.blocks {
+        let root = block.tree.root_node();
+        let src = block.src.as_bytes();
+        match block.lang {
+            "ts" | "js" => collect_ts_imports(root, src, &mut sink),
+            "py" => collect_py_imports(root, src, &mut sink.specifiers),
+            "rs" => collect_rs_imports(root, src, &mut sink.specifiers),
+            "go" => collect_go_imports(root, src, &mut sink.specifiers),
+            "php" => collect_php_imports(root, src, &mut sink.specifiers),
+            _ => {}
         }
-    } else if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        parse_imports_in_source(&file.content, language, file.lang, &mut sink);
     }
 
     FileImportExtraction {
@@ -457,26 +488,6 @@ fn extract_file_imports(file: &ScannedFile) -> FileImportExtraction {
         reexport_specifiers: sink.reexport_specifiers,
         has_reexport: sink.has_reexport,
         has_own_logic: sink.has_own_logic,
-    }
-}
-
-fn parse_imports_in_source(source: &str, language: Language, lang: &str, sink: &mut ImportSink) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    let root = tree.root_node();
-    let src = source.as_bytes();
-    match lang {
-        "ts" | "js" => collect_ts_imports(root, src, sink),
-        "py" => collect_py_imports(root, src, &mut sink.specifiers),
-        "rs" => collect_rs_imports(root, src, &mut sink.specifiers),
-        "go" => collect_go_imports(root, src, &mut sink.specifiers),
-        "php" => collect_php_imports(root, src, &mut sink.specifiers),
-        _ => {}
     }
 }
 

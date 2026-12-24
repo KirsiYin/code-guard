@@ -1,15 +1,18 @@
 use codeguard_domain::config::{CodeguardConfig, WorkspaceConfig};
 use codeguard_domain::models::{Category, DeepCheckResult, Issue, Severity};
 use codeguard_domain::util::{fingerprint, truncate_str};
-use rayon::prelude::*;
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+/// Run deep stack compiler/linter checks sequentially per workspace so multi-threaded build tools
+/// (`dotnet build`, `vue-tsc`, `cargo clippy`) do not saturate all CPU cores simultaneously.
 pub fn run_deep_checks(
     root: &Path,
     cfg: &CodeguardConfig,
     workspace_filter: Option<&str>,
+    only_workspaces: Option<&HashSet<String>>,
 ) -> (Vec<DeepCheckResult>, Vec<Issue>) {
     let targets: Vec<&WorkspaceConfig> = cfg
         .workspaces
@@ -18,10 +21,14 @@ pub fn run_deep_checks(
             Some(f) if !f.is_empty() && f != "all" => w.name.eq_ignore_ascii_case(f),
             _ => true,
         })
+        .filter(|w| match only_workspaces {
+            Some(set) => set.contains(&w.name),
+            None => true,
+        })
         .collect();
 
     let results: Vec<DeepCheckResult> = targets
-        .par_iter()
+        .iter()
         .flat_map(|ws| run_workspace_deep_checks(root, ws))
         .collect();
 

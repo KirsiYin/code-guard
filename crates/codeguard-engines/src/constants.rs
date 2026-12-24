@@ -1,7 +1,7 @@
 use crate::parser::{ParsedFile, node_text};
 use codeguard_domain::config::ConstantsConfig;
 use codeguard_domain::models::{Category, ConstantDef, Issue, ScannedFile};
-use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
+use codeguard_domain::util::{GlobSet, build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -20,18 +20,43 @@ pub struct ConstantIndex {
     pub total_defs: usize,
 }
 
+/// Precompiled constant-declaration extractor reused across many files (avoids recompiling
+/// `GlobSet` and `ignore_values` `HashSet` per file during full & incremental session refreshes).
+pub struct ConstantDefExtractor {
+    extra_excl: Option<GlobSet>,
+    ignored: HashSet<String>,
+}
+
+impl ConstantDefExtractor {
+    pub fn new(cfg: &ConstantsConfig) -> Self {
+        Self {
+            extra_excl: build_globset(&cfg.exclude_paths),
+            ignored: cfg.ignore_values.iter().map(|s| s.to_uppercase()).collect(),
+        }
+    }
+
+    pub fn extract(&self, file: &ScannedFile) -> Vec<ConstantDef> {
+        if should_skip_constant_def_file(&file.rel_path, self.extra_excl.as_ref()) {
+            return Vec::new();
+        }
+        extract_constant_defs_fast(file, &self.ignored)
+    }
+}
+
 impl ConstantIndex {
     /// Fast parallel constant-declaration index across source files (no Tree-sitter parsing needed).
     pub fn build(files: &[ScannedFile], cfg: &ConstantsConfig) -> Self {
-        let extra_excl = build_globset(&cfg.exclude_paths);
-        let ignored: HashSet<String> = cfg.ignore_values.iter().map(|s| s.to_uppercase()).collect();
-
+        let extractor = ConstantDefExtractor::new(cfg);
         let defs: Vec<ConstantDef> = files
             .par_iter()
-            .filter(|f| !should_skip_constant_def_file(&f.rel_path, extra_excl.as_ref()))
-            .flat_map(|f| extract_constant_defs_fast(f, &ignored))
+            .flat_map(|f| extractor.extract(f))
             .collect();
 
+        Self::build_from_defs(defs)
+    }
+
+    /// Assemble a `ConstantIndex` from pre-extracted per-file definitions (incremental cache).
+    pub fn build_from_defs(defs: Vec<ConstantDef>) -> Self {
         let mut by_value: HashMap<(String, String), Vec<ConstantDef>> = HashMap::new();
         let mut dir_owners: HashMap<(String, String), BTreeMap<(String, String), usize>> =
             HashMap::new();

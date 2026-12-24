@@ -1,14 +1,26 @@
 use codeguard_domain::config::CodeguardConfig;
-use codeguard_domain::models::ScannedFile;
-use codeguard_engines::constants::ConstantIndex;
+use codeguard_domain::models::{ConstantDef, ScannedFile, SymbolInfo};
+use codeguard_engines::ast::analyze_file_ast;
+use codeguard_engines::constants::{ConstantDefExtractor, ConstantIndex};
 use codeguard_engines::reuse::SymbolIndex;
 use codeguard_infra::git_client::compute_workspace_git_signature;
-use codeguard_infra::source_loader::collect_all_files;
-use std::collections::HashMap;
+use codeguard_infra::source_loader::{
+    FileStamp, collect_all_file_stamps, collect_all_files, read_scanned_file,
+};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const FILE_CACHE_IDLE_TTL: Duration = Duration::from_secs(120);
+const MAX_INCREMENTAL_FILES: usize = 50;
+
+struct FileIndexEntry {
+    len: u64,
+    modified_ns: u128,
+    exported_symbols: Vec<SymbolInfo>,
+    constant_defs: Vec<ConstantDef>,
+}
 
 /// Compute CPU-friendly Rayon worker count:
 /// - `CODEGUARD_THREADS=0` -> use all available cores (useful on CI)
@@ -60,12 +72,14 @@ pub fn configure_mcp_thread_pool() {
 #[derive(Default)]
 pub struct WorkspaceSession {
     files: Vec<ScannedFile>,
+    file_entries: HashMap<String, FileIndexEntry>,
     pub total_files: usize,
     pub sym_index: Option<SymbolIndex>,
     pub const_index: Option<ConstantIndex>,
     last_refresh: Option<Instant>,
     files_last_used: Option<Instant>,
     last_git_sig: String,
+    last_refresh_reparsed: usize,
     sent_context_hashes: HashMap<String, String>,
 }
 
@@ -79,13 +93,19 @@ impl WorkspaceSession {
         self.files.len()
     }
 
+    /// Number of source files actually read & parsed during the most recent refresh
+    /// (0 on unchanged / non-source git edits, K on incremental edits, N on cold rebuild).
+    pub fn last_refresh_reparsed_files(&self) -> usize {
+        self.last_refresh_reparsed
+    }
+
     /// Borrow currently cached raw `ScannedFile` buffers (call `ensure_files_loaded` first).
     pub fn cached_files(&self) -> &[ScannedFile] {
         &self.files
     }
 
     /// Refresh compact `SymbolIndex` (symbols only, `analyses` dropped immediately) & `ConstantIndex`.
-    /// Does NOT keep raw `files` contents in RAM unless explicitly requested via `ensure_files_loaded`.
+    /// Uses incremental `(len, modified_ns)` diffing so editing 1-50 files only reparses changed files.
     pub fn ensure_fresh(&mut self, root: &Path, cfg: &CodeguardConfig) {
         self.refresh(root, cfg, false);
     }
@@ -114,14 +134,213 @@ impl WorkspaceSession {
         let sig = compute_workspace_git_signature(root);
         if self.sym_index.is_some() && sig == self.last_git_sig {
             self.last_refresh = Some(Instant::now());
+            self.last_refresh_reparsed = 0;
             return;
         }
 
-        let files = collect_all_files(root, cfg);
+        let stamps = collect_all_file_stamps(root, cfg);
+        if self.sym_index.is_some()
+            && !self.file_entries.is_empty()
+            && self.try_incremental_refresh(&stamps, cfg, keep_files, &sig)
+        {
+            return;
+        }
+
+        self.full_rebuild(&stamps, cfg, keep_files, sig);
+    }
+
+    /// Clear the 3-second debounce timer without dropping cached entries (next `ensure_fresh`
+    /// checks git signature & incremental file stamps immediately).
+    pub fn reset_refresh_debounce(&mut self) {
+        self.last_refresh = None;
+    }
+
+    fn try_incremental_refresh(
+        &mut self,
+        stamps: &[FileStamp],
+        cfg: &CodeguardConfig,
+        keep_files: bool,
+        sig: &str,
+    ) -> bool {
+        let current_paths: HashSet<&str> = stamps.iter().map(|s| s.rel_path.as_str()).collect();
+        let deleted: Vec<String> = self
+            .file_entries
+            .keys()
+            .filter(|k| !current_paths.contains(k.as_str()))
+            .cloned()
+            .collect();
+        let changed: Vec<&FileStamp> = stamps
+            .iter()
+            .filter(|s| {
+                self.file_entries
+                    .get(&s.rel_path)
+                    .is_none_or(|e| e.len != s.len || e.modified_ns != s.modified_ns)
+            })
+            .collect();
+
+        if changed.len() > MAX_INCREMENTAL_FILES {
+            return false;
+        }
+        if changed.is_empty() && deleted.is_empty() {
+            self.last_git_sig = sig.to_string();
+            self.last_refresh = Some(Instant::now());
+            self.last_refresh_reparsed = 0;
+            return true;
+        }
+
+        self.apply_incremental_delta(&changed, &deleted, cfg);
+        self.rebuild_indexes_from_entries(stamps.len(), changed.len(), keep_files, sig);
+        true
+    }
+
+    fn apply_incremental_delta(
+        &mut self,
+        changed: &[&FileStamp],
+        deleted: &[String],
+        cfg: &CodeguardConfig,
+    ) {
+        let had_cached_files = !self.files.is_empty();
+        for del in deleted {
+            self.file_entries.remove(del);
+        }
+        if had_cached_files && !deleted.is_empty() {
+            let del_set: HashSet<&str> = deleted.iter().map(String::as_str).collect();
+            self.files
+                .retain(|f| !del_set.contains(f.rel_path.as_str()));
+        }
+
+        let scanned_changed: Vec<(FileStamp, ScannedFile)> = if changed.len() <= 2 {
+            changed
+                .iter()
+                .filter_map(|s| read_scanned_file(s).map(|sf| ((*s).clone(), sf)))
+                .collect()
+        } else {
+            changed
+                .par_iter()
+                .filter_map(|s| read_scanned_file(s).map(|sf| ((*s).clone(), sf)))
+                .collect()
+        };
+
+        let const_extractor = ConstantDefExtractor::new(&cfg.constants);
+        let parsed_updates: Vec<(FileStamp, ScannedFile, Vec<SymbolInfo>, Vec<ConstantDef>)> =
+            scanned_changed
+                .into_par_iter()
+                .map(|(st, sf)| {
+                    let ast = analyze_file_ast(&sf);
+                    let defs = const_extractor.extract(&sf);
+                    (st, sf, ast.exported_symbols, defs)
+                })
+                .collect();
+
+        for (st, sf, mut syms, defs) in parsed_updates {
+            if let Some(prev) = self.file_entries.get(&st.rel_path) {
+                let prev_usage: HashMap<&str, usize> = prev
+                    .exported_symbols
+                    .iter()
+                    .map(|s| (s.name.as_str(), s.usage_count))
+                    .collect();
+                for s in &mut syms {
+                    if let Some(&cnt) = prev_usage.get(s.name.as_str()) {
+                        s.usage_count = cnt;
+                    }
+                }
+            }
+            self.file_entries.insert(
+                st.rel_path.clone(),
+                FileIndexEntry {
+                    len: st.len,
+                    modified_ns: st.modified_ns,
+                    exported_symbols: syms,
+                    constant_defs: defs,
+                },
+            );
+            if had_cached_files {
+                if let Some(slot) = self.files.iter_mut().find(|f| f.rel_path == sf.rel_path) {
+                    *slot = sf;
+                } else {
+                    self.files.push(sf);
+                }
+            }
+        }
+    }
+
+    fn rebuild_indexes_from_entries(
+        &mut self,
+        total_files: usize,
+        reparsed_count: usize,
+        keep_files: bool,
+        sig: &str,
+    ) {
+        let all_syms: Vec<SymbolInfo> = self
+            .file_entries
+            .values()
+            .flat_map(|e| e.exported_symbols.iter().cloned())
+            .collect();
+        let all_defs: Vec<ConstantDef> = self
+            .file_entries
+            .values()
+            .flat_map(|e| e.constant_defs.iter().cloned())
+            .collect();
+
+        self.total_files = total_files;
+        self.sym_index = Some(SymbolIndex::from_symbols(all_syms));
+        self.const_index = Some(ConstantIndex::build_from_defs(all_defs));
+        self.last_git_sig = sig.to_string();
+        self.last_refresh = Some(Instant::now());
+        self.last_refresh_reparsed = reparsed_count;
+        self.sent_context_hashes.clear();
+        if keep_files && !self.files.is_empty() {
+            self.files_last_used = Some(Instant::now());
+        }
+    }
+
+    fn full_rebuild(
+        &mut self,
+        stamps: &[FileStamp],
+        cfg: &CodeguardConfig,
+        keep_files: bool,
+        sig: String,
+    ) {
+        let stamp_by_path: HashMap<&str, (u64, u128)> = stamps
+            .iter()
+            .map(|s| (s.rel_path.as_str(), (s.len, s.modified_ns)))
+            .collect();
+        let files: Vec<ScannedFile> = stamps.par_iter().filter_map(read_scanned_file).collect();
         self.total_files = files.len();
+
         let mut idx = SymbolIndex::build(&files);
-        idx.drop_analyses(); // Free ~40-60 MB of per-file ident_counts unused by MCP queries
-        let cidx = ConstantIndex::build(&files, &cfg.constants);
+        let mut syms_by_file: HashMap<String, Vec<SymbolInfo>> = HashMap::new();
+        for s in &idx.symbols {
+            syms_by_file
+                .entry(s.file.clone())
+                .or_default()
+                .push(s.clone());
+        }
+        idx.drop_analyses();
+
+        let const_extractor = ConstantDefExtractor::new(&cfg.constants);
+        let per_file_defs: Vec<(String, Vec<ConstantDef>)> = files
+            .par_iter()
+            .map(|f| (f.rel_path.clone(), const_extractor.extract(f)))
+            .collect();
+        let mut all_defs = Vec::new();
+        let mut entries = HashMap::with_capacity(files.len());
+        for (rel, defs) in per_file_defs {
+            all_defs.extend(defs.iter().cloned());
+            let (len, modified_ns) = stamp_by_path.get(rel.as_str()).copied().unwrap_or((0, 0));
+            let exported_symbols = syms_by_file.remove(&rel).unwrap_or_default();
+            entries.insert(
+                rel,
+                FileIndexEntry {
+                    len,
+                    modified_ns,
+                    exported_symbols,
+                    constant_defs: defs,
+                },
+            );
+        }
+
+        let cidx = ConstantIndex::build_from_defs(all_defs);
         if keep_files {
             self.files = files;
             self.files_last_used = Some(Instant::now());
@@ -129,10 +348,12 @@ impl WorkspaceSession {
             self.files = Vec::new();
             self.files_last_used = None;
         }
+        self.file_entries = entries;
         self.sym_index = Some(idx);
         self.const_index = Some(cidx);
         self.last_git_sig = sig;
         self.last_refresh = Some(Instant::now());
+        self.last_refresh_reparsed = self.total_files;
         self.sent_context_hashes.clear();
     }
 
@@ -167,8 +388,10 @@ impl WorkspaceSession {
         self.last_refresh = None;
         self.files_last_used = None;
         self.files = Vec::new();
+        self.file_entries.clear();
         self.sym_index = None;
         self.const_index = None;
+        self.last_refresh_reparsed = 0;
         self.sent_context_hashes.clear();
     }
 }

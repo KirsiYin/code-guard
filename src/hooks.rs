@@ -111,50 +111,48 @@ fn handle_pre_edit(
     }
 }
 
-fn emit_empty_hook_ok(client: HookClient) -> Result<i32> {
+fn noop_hook_ok(client: HookClient) -> Result<i32> {
     if client == HookClient::Antigravity {
         println!("{{}}");
     }
     Ok(0)
 }
 
-fn format_antigravity_violation_lines(
-    issues: &[&codeguard_domain::models::Issue],
-    include_file: bool,
+fn format_post_edit_notice(
+    file: &str,
+    actionable: &[&codeguard_domain::models::Issue],
     max_lines: usize,
-    overflow_label: &str,
-) -> (String, String) {
-    let lines: Vec<String> = issues
+) -> String {
+    let shown: Vec<String> = actionable
         .iter()
         .take(max_lines)
         .map(|i| {
-            let loc = if include_file {
-                format!("`{}:{}`", i.file, i.line)
-            } else {
-                format!("line {}", i.line)
-            };
-            let hint = i
-                .reuse_hint
-                .as_ref()
-                .map(|h| format!("(Fix: {h})"))
-                .unwrap_or_default();
             format!(
-                "- [{}] `{}` {loc}: {} {hint}",
+                "- [{}] `{}` line {}: {} {}",
                 i.severity.to_string().to_uppercase(),
                 i.rule_id,
+                i.line,
                 i.message,
+                i.reuse_hint
+                    .as_ref()
+                    .map(|h| format!("(Fix: {h})"))
+                    .unwrap_or_default()
             )
         })
         .collect();
-    let overflow = if issues.len() > max_lines {
+    let overflow = if actionable.len() > max_lines {
         format!(
-            "\n... and {} more {overflow_label}",
-            issues.len() - max_lines
+            "\n... and {} more violation(s)",
+            actionable.len() - max_lines
         )
     } else {
         String::new()
     };
-    (lines.join("\n"), overflow)
+    format!(
+        "File `{file}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{}{overflow}",
+        actionable.len(),
+        shown.join("\n"),
+    )
 }
 
 fn handle_post_edit(
@@ -164,13 +162,13 @@ fn handle_post_edit(
     file_path: Option<&str>,
 ) -> Result<i32> {
     let Some(fp) = file_path else {
-        return emit_empty_hook_ok(client);
+        return noop_hook_ok(client);
     };
     let Ok(res) = AuditService::check_single_file_fast(root, cfg, fp, false, true) else {
-        return emit_empty_hook_ok(client);
+        return noop_hook_ok(client);
     };
     if res.skipped_non_source {
-        return emit_empty_hook_ok(client);
+        return noop_hook_ok(client);
     }
 
     let actionable: Vec<_> = res
@@ -179,18 +177,12 @@ fn handle_post_edit(
         .filter(|i| !i.in_baseline || res.mode == "strict")
         .collect();
     if actionable.is_empty() {
-        return emit_empty_hook_ok(client);
+        return noop_hook_ok(client);
     }
 
     const MAX_HOOK_LINES: usize = 30;
     if client == HookClient::Antigravity {
-        let (body, overflow) =
-            format_antigravity_violation_lines(&actionable, false, MAX_HOOK_LINES, "violation(s)");
-        let notice = format!(
-            "File `{}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{body}{overflow}",
-            res.file,
-            actionable.len()
-        );
+        let notice = format_post_edit_notice(&res.file, &actionable, MAX_HOOK_LINES);
         println!("{}", json!({ "overwriteResult": notice }));
         return Ok(0);
     }
@@ -286,12 +278,38 @@ fn emit_antigravity_post_command(
         println!("{{}}");
         return Ok(0);
     }
-    let (body, overflow) =
-        format_antigravity_violation_lines(&blocking, true, max_lines, "blocking violation(s)");
+    let lines: Vec<String> = blocking
+        .iter()
+        .take(max_lines)
+        .map(|i| {
+            format!(
+                "- [{}] `{}` `{}:{}`: {} {}",
+                i.severity.to_string().to_uppercase(),
+                i.rule_id,
+                i.file,
+                i.line,
+                i.message,
+                i.reuse_hint
+                    .as_ref()
+                    .map(|h| format!("(Fix: {h})"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    let overflow = if blocking.len() > max_lines {
+        format!(
+            "\n... and {} more blocking violation(s)",
+            blocking.len() - max_lines
+        )
+    } else {
+        String::new()
+    };
     let notice = format!(
-        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{body}{overflow}",
+        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{}{}",
         res.failed_files.len(),
-        blocking.len()
+        blocking.len(),
+        lines.join("\n"),
+        overflow
     );
     println!("{}", json!({ "overwriteResult": notice }));
     Ok(0)
@@ -464,7 +482,12 @@ fn handle_final_gate(
         }
     }
 
-    let Some(report) = AuditService::check_changed(root, cfg, staged_only, deep)? else {
+    let report_opt = if staged_only {
+        AuditService::check_changed(root, cfg, true, deep)?
+    } else {
+        AuditService::check_changed_stop(root, cfg, deep)?
+    };
+    let Some(report) = report_opt else {
         if client == HookClient::Antigravity {
             println!("{{}}");
         } else {

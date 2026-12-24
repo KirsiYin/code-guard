@@ -69,12 +69,12 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runs_on: macos-15
+            runs_on: macos-latest
             archive: tar.gz
             bin_ext: ""
             smoke_test: true
           - target: x86_64-apple-darwin
-            runs_on: macos-15
+            runs_on: macos-latest
             archive: tar.gz
             bin_ext: ""
             smoke_test: false

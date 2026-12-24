@@ -197,6 +197,8 @@ pub struct AuditOptions<'a> {
     pub workspace_filter: Option<&'a str>,
     /// Fail audit when stale entries exist in baseline.json that can be shrunk.
     pub strict_baseline: bool,
+    /// Skip repo-wide ModuleGraph / SymbolIndex / Duplicate passes (used by fast `Stop` hook).
+    pub skip_repo_graph: bool,
 }
 
 impl AuditOptions<'_> {

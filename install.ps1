@@ -1,9 +1,9 @@
-﻿# CodeGuard — 1-Command Windows Prebuilt Installer (PowerShell)
+# CodeGuard — 1-Command Windows Prebuilt Installer (PowerShell)
 # Usage:
 #   irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
 #
 # Pin a specific version:
-#   $env:CODEGUARD_VERSION = "v0.14.3"; irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
+#   $env:CODEGUARD_VERSION = "vX.Y.Z"; irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 

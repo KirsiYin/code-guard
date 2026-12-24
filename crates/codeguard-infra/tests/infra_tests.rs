@@ -300,7 +300,7 @@ fn git_client_and_shell_runner_work_end_to_end() {
         ignore_paths: vec![],
     }];
 
-    let (results, issues) = run_deep_checks(r, &cfg, Some("demo"));
+    let (results, issues) = run_deep_checks(r, &cfg, Some("demo"), None);
     assert_eq!(results.len(), 2);
     assert!(results[0].passed);
     assert!(!results[1].passed);
@@ -309,12 +309,12 @@ fn git_client_and_shell_runner_work_end_to_end() {
     assert!(issues[0].message.contains("TS2322"));
 
     // Non-matching workspace filter skips cleanly; missing root dir skips cleanly
-    let (empty_res, empty_iss) = run_deep_checks(r, &cfg, Some("other_ws"));
+    let (empty_res, empty_iss) = run_deep_checks(r, &cfg, Some("other_ws"), None);
     assert!(empty_res.is_empty() && empty_iss.is_empty());
 
     // Failing command with no error keyword falls back to last lines
     cfg.workspaces[0].extra_checks = vec!["echo 'something went sideways' && exit 1".into()];
-    let (res2, iss2) = run_deep_checks(r, &cfg, None);
+    let (res2, iss2) = run_deep_checks(r, &cfg, None, None);
     assert!(!res2[0].passed);
     assert!(iss2[0].message.contains("something went sideways"));
 
@@ -330,7 +330,7 @@ fn git_client_and_shell_runner_work_end_to_end() {
         extra_checks: vec![],
         ignore_paths: vec![],
     });
-    let (res3, _) = run_deep_checks(r, &cfg, Some("missing"));
+    let (res3, _) = run_deep_checks(r, &cfg, Some("missing"), None);
     assert!(res3.is_empty());
 }
 

@@ -1,13 +1,13 @@
-use crate::parser::{extract_vue_script_blocks, language_for_file, node_text};
+use crate::parser::{ParsedFile, language_for_file, node_text};
 use codeguard_domain::config::{DuplicateConfig, is_test_path};
 use codeguard_domain::models::{
     AuditOptions, Category, DuplicateGroup, DuplicateLocation, Issue, ScannedFile, Severity,
 };
-use codeguard_domain::util::{build_globset, fingerprint, truncate_str};
+use codeguard_domain::util::{GlobSet, build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloneMode {
@@ -53,6 +53,100 @@ struct WindowHit {
     end_line: u32,
 }
 
+/// Precompiled path filter for duplicate candidate files (shared across single-pass audit).
+pub struct DuplicateFilter {
+    exclude_set: Option<GlobSet>,
+}
+
+impl DuplicateFilter {
+    pub fn new(exclude_paths: &[String]) -> Self {
+        Self {
+            exclude_set: build_globset(exclude_paths),
+        }
+    }
+
+    pub fn is_candidate(&self, file: &ScannedFile) -> bool {
+        if is_non_prod_duplicate_path(&file.rel_path) {
+            return false;
+        }
+        if let Some(ref ex) = self.exclude_set
+            && ex.is_match(&file.rel_path)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// Compact per-file duplicate-detection payload extracted from a pre-parsed `ParsedFile`.
+#[derive(Debug, Default)]
+pub struct FileDuplicateData {
+    windows: Vec<WindowHit>,
+    tiny_helpers: Vec<TinyHelperDef>,
+}
+
+/// Extract duplicate sliding windows + tiny-helper signatures from a pre-parsed `ParsedFile`
+/// (zero extra Tree-sitter parses when called from single-pass `audit_repo`).
+pub fn extract_file_duplicate_data_with_parsed(
+    file_idx: u32,
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    cfg: &DuplicateConfig,
+) -> FileDuplicateData {
+    if !cfg.enabled {
+        return FileDuplicateData::default();
+    }
+    let min_tokens = cfg.min_tokens.max(15);
+    let mode = CloneMode::from_str(&cfg.mode);
+    let windows = extract_file_windows_with_parsed(
+        file_idx,
+        file,
+        parsed,
+        min_tokens,
+        mode,
+        cfg.skip_vue_template,
+    );
+    let tiny_helpers = if cfg.check_duplicate_helpers {
+        extract_tiny_helpers_with_parsed(file, parsed)
+    } else {
+        Vec::new()
+    };
+    FileDuplicateData {
+        windows,
+        tiny_helpers,
+    }
+}
+
+/// Finalize duplicate groups & issues from pre-extracted per-file payloads whose `file_idx`
+/// indexes directly into `all_files`.
+pub fn detect_duplicates_from_extracted<T: Borrow<ScannedFile> + Sync>(
+    all_files: &[T],
+    extracted: Vec<FileDuplicateData>,
+    cfg: &DuplicateConfig,
+    opts: &AuditOptions,
+) -> (Vec<DuplicateGroup>, Vec<Issue>) {
+    if !cfg.enabled {
+        return (Vec::new(), Vec::new());
+    }
+    let min_lines = cfg.min_lines.max(4);
+    let min_tokens = cfg.min_tokens.max(15);
+    let file_refs: Vec<&ScannedFile> = all_files.iter().map(Borrow::borrow).collect();
+
+    let mut hits = Vec::new();
+    let mut helper_defs = Vec::new();
+    for item in extracted {
+        hits.extend(item.windows);
+        helper_defs.extend(item.tiny_helpers);
+    }
+
+    let raw_groups = group_duplicate_windows(hits, min_tokens);
+    let (groups, mut issues) = build_expanded_reports(raw_groups, &file_refs, min_lines, opts);
+    if cfg.check_duplicate_helpers && !helper_defs.is_empty() {
+        issues.extend(finalize_duplicate_helpers(helper_defs, opts));
+    }
+    (groups, issues)
+}
+
 /// Detect Type-1 and Type-2 (Baker relative-offset parameterized) duplicated code across all 7 languages.
 /// Keeps any duplicate group / tiny helper when at least one participating file matches `opts`.
 pub fn detect_duplicates<T: Borrow<ScannedFile> + Sync>(
@@ -64,25 +158,16 @@ pub fn detect_duplicates<T: Borrow<ScannedFile> + Sync>(
         return (Vec::new(), Vec::new());
     }
 
-    let min_lines = cfg.min_lines.max(4);
-    let min_tokens = cfg.min_tokens.max(15);
-    let mode = CloneMode::from_str(&cfg.mode);
     let target_files = filter_duplicate_targets(files, &cfg.exclude_paths);
-
-    let hits: Vec<WindowHit> = target_files
+    let extracted: Vec<FileDuplicateData> = target_files
         .par_iter()
         .enumerate()
-        .flat_map(|(idx, f)| {
-            extract_file_windows(idx as u32, f, min_tokens, mode, cfg.skip_vue_template)
+        .map(|(idx, f)| {
+            let parsed = ParsedFile::parse(f);
+            extract_file_duplicate_data_with_parsed(idx as u32, f, &parsed, cfg)
         })
         .collect();
-
-    let raw_groups = group_duplicate_windows(hits, min_tokens);
-    let (groups, mut issues) = build_expanded_reports(raw_groups, &target_files, min_lines, opts);
-    if cfg.check_duplicate_helpers {
-        issues.extend(detect_duplicate_helpers(&target_files, opts));
-    }
-    (groups, issues)
+    detect_duplicates_from_extracted(&target_files, extracted, cfg, opts)
 }
 
 fn is_non_prod_duplicate_path(rel_path: &str) -> bool {
@@ -221,14 +306,15 @@ fn mix64(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
-fn extract_file_windows(
+fn extract_file_windows_with_parsed(
     file_idx: u32,
     file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
     min_tokens: usize,
     mode: CloneMode,
     skip_vue_template: bool,
 ) -> Vec<WindowHit> {
-    let tokens = tokenize_scanned_file(file, skip_vue_template);
+    let tokens = tokenize_scanned_file_with_parsed(file, parsed, skip_vue_template);
     if tokens.len() < min_tokens {
         return Vec::new();
     }
@@ -328,22 +414,35 @@ fn extract_rolling_windows(
     }
 }
 
-fn tokenize_scanned_file(file: &ScannedFile, skip_vue_template: bool) -> Vec<CodeToken> {
+fn tokenize_scanned_file_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+    skip_vue_template: bool,
+) -> Vec<CodeToken> {
     let mut tokens = Vec::new();
-    if file.lang == "vue" {
-        let ts_lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (start_line, script_src) in extract_vue_script_blocks(&file.content) {
-            tokenize_source(&script_src, start_line, ts_lang.clone(), &mut tokens);
+    if !parsed.blocks.is_empty() {
+        for block in &parsed.blocks {
+            collect_ast_tokens(
+                block.tree.root_node(),
+                block.src.as_bytes(),
+                block.line_offset,
+                &mut tokens,
+            );
         }
+        if file.lang == "vue" && !skip_vue_template {
+            tokenize_vue_template_blocks(&file.content, &mut tokens);
+        }
+        return tokens;
+    }
+
+    if file.lang == "vue" {
         if !skip_vue_template {
             tokenize_vue_template_blocks(&file.content, &mut tokens);
         }
         return tokens;
     }
 
-    if let Some(language) = language_for_file(&file.rel_path, file.lang) {
-        tokenize_source(&file.content, 0, language, &mut tokens);
-    } else {
+    if language_for_file(&file.rel_path, file.lang).is_none() {
         tokenize_plain_fallback(&file.content, 0, &mut tokens);
     }
     tokens
@@ -353,17 +452,6 @@ fn tokenize_vue_template_blocks(content: &str, out: &mut Vec<CodeToken>) {
     crate::parser::for_each_vue_template_line(content, |idx, line| {
         tokenize_plain_fallback(line, idx, out);
     });
-}
-
-fn tokenize_source(source: &str, line_offset: usize, language: Language, out: &mut Vec<CodeToken>) {
-    let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return;
-    };
-    collect_ast_tokens(tree.root_node(), source.as_bytes(), line_offset, out);
 }
 
 fn is_skipped_ast_subtree(node: Node, src: &[u8]) -> bool {
@@ -843,12 +931,7 @@ struct TinyHelperDef {
     body_norm: String,
 }
 
-fn detect_duplicate_helpers(files: &[&ScannedFile], opts: &AuditOptions) -> Vec<Issue> {
-    let all_defs: Vec<TinyHelperDef> = files
-        .par_iter()
-        .flat_map(|f| extract_tiny_helpers(f))
-        .collect();
-
+fn finalize_duplicate_helpers(all_defs: Vec<TinyHelperDef>, opts: &AuditOptions) -> Vec<Issue> {
     // Group by (workspace, name, arity, normalized_body) so only true Type-1/Type-2 clones match
     let mut groups: HashMap<(String, String, usize, String), Vec<TinyHelperDef>> = HashMap::new();
     for def in all_defs {
@@ -909,50 +992,31 @@ fn detect_duplicate_helpers(files: &[&ScannedFile], opts: &AuditOptions) -> Vec<
     issues
 }
 
-fn extract_tiny_helpers(file: &ScannedFile) -> Vec<TinyHelperDef> {
+fn extract_tiny_helpers_with_parsed(
+    file: &ScannedFile,
+    parsed: &ParsedFile<'_>,
+) -> Vec<TinyHelperDef> {
     let mut out = Vec::new();
-    if file.lang == "vue" {
-        let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
-        for (offset, script) in extract_vue_script_blocks(&file.content) {
-            collect_tiny_helpers_in_src(file, &script, lang.clone(), offset, &mut out);
+    for block in &parsed.blocks {
+        let ctx = HelperScanCtx {
+            file,
+            bytes: block.src.as_bytes(),
+            line_offset: block.line_offset,
+        };
+        let root = block.tree.root_node();
+        let mut cur = root.walk();
+        for ch in root.named_children(&mut cur) {
+            // Inspect direct top-level items (and exported wrappers)
+            let target = if ch.kind() == "export_statement" {
+                let mut ec = ch.walk();
+                ch.named_children(&mut ec).next().unwrap_or(ch)
+            } else {
+                ch
+            };
+            inspect_top_level_helper(target, &ctx, &mut out);
         }
-    } else if let Some(lang) = language_for_file(&file.rel_path, file.lang) {
-        collect_tiny_helpers_in_src(file, &file.content, lang, 0, &mut out);
     }
     out
-}
-
-fn collect_tiny_helpers_in_src(
-    file: &ScannedFile,
-    src: &str,
-    lang: Language,
-    line_offset: usize,
-    out: &mut Vec<TinyHelperDef>,
-) {
-    let mut parser = Parser::new();
-    if parser.set_language(&lang).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(src, None) else {
-        return;
-    };
-    let ctx = HelperScanCtx {
-        file,
-        bytes: src.as_bytes(),
-        line_offset,
-    };
-    let root = tree.root_node();
-    let mut cur = root.walk();
-    for ch in root.named_children(&mut cur) {
-        // Inspect direct top-level items (and exported wrappers)
-        let target = if ch.kind() == "export_statement" {
-            let mut ec = ch.walk();
-            ch.named_children(&mut ec).next().unwrap_or(ch)
-        } else {
-            ch
-        };
-        inspect_top_level_helper(target, &ctx, out);
-    }
 }
 
 struct HelperScanCtx<'a> {

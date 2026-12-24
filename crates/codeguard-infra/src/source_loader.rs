@@ -8,6 +8,103 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+/// Lightweight file metadata stamp used for incremental cache refreshes without reading file contents.
+#[derive(Debug, Clone)]
+pub struct FileStamp {
+    pub workspace: String,
+    pub rel_path: String,
+    pub abs_path: PathBuf,
+    pub lang: &'static str,
+    pub len: u64,
+    pub modified_ns: u128,
+}
+
+pub fn collect_workspace_file_stamps(root: &Path, ws: &WorkspaceConfig) -> Vec<FileStamp> {
+    let ws_root = if ws.root == "." {
+        root.to_path_buf()
+    } else {
+        root.join(&ws.root)
+    };
+    if !ws_root.exists() {
+        return Vec::new();
+    }
+
+    let ignore_set = build_globset(&ws.ignore_paths);
+    let walker = WalkBuilder::new(&ws_root)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .build();
+
+    let mut stamps = Vec::new();
+    for entry in walker.flatten() {
+        let p = entry.path();
+        if !p.is_file() || !is_source_file(p) {
+            continue;
+        }
+        let rel_ws = p
+            .strip_prefix(&ws_root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        if is_excluded_build_path(&rel_ws) {
+            continue;
+        }
+        if let Some(ref ig) = ignore_set
+            && ig.is_match(&rel_ws)
+        {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(p) else {
+            continue;
+        };
+        if meta.len() > 512 * 1024 {
+            continue;
+        }
+        let modified_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let rel_path = p
+            .strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        stamps.push(FileStamp {
+            workspace: ws.name.clone(),
+            rel_path,
+            abs_path: p.to_path_buf(),
+            lang: lang_from_path(p),
+            len: meta.len(),
+            modified_ns,
+        });
+    }
+    stamps
+}
+
+pub fn collect_all_file_stamps(root: &Path, cfg: &CodeguardConfig) -> Vec<FileStamp> {
+    let mut all = Vec::new();
+    for ws in &cfg.workspaces {
+        all.extend(collect_workspace_file_stamps(root, ws));
+    }
+    all
+}
+
+pub fn read_scanned_file(stamp: &FileStamp) -> Option<ScannedFile> {
+    let content = fs::read_to_string(&stamp.abs_path).ok()?;
+    Some(ScannedFile {
+        workspace: stamp.workspace.clone(),
+        rel_path: stamp.rel_path.clone(),
+        lang: stamp.lang,
+        content,
+    })
+}
 
 /// Ensure a target path exists and resolves strictly inside `root` (blocks path traversal).
 pub fn resolve_safe_path(root: &Path, fp: &str) -> Result<PathBuf> {
@@ -48,69 +145,8 @@ pub fn load_single_scanned(root: &Path, cfg: &CodeguardConfig, fp: &str) -> Resu
 }
 
 pub fn collect_workspace_files(root: &Path, ws: &WorkspaceConfig) -> Vec<ScannedFile> {
-    let ws_root = if ws.root == "." {
-        root.to_path_buf()
-    } else {
-        root.join(&ws.root)
-    };
-    if !ws_root.exists() {
-        return Vec::new();
-    }
-
-    let ignore_set = build_globset(&ws.ignore_paths);
-    let mut paths = Vec::new();
-
-    let walker = WalkBuilder::new(&ws_root)
-        .hidden(false)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .build();
-
-    for entry in walker.flatten() {
-        let p = entry.path();
-        if !p.is_file() || !is_source_file(p) {
-            continue;
-        }
-        let rel_ws = p
-            .strip_prefix(&ws_root)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        if is_excluded_build_path(&rel_ws) {
-            continue;
-        }
-
-        if let Some(ref ig) = ignore_set
-            && ig.is_match(&rel_ws)
-        {
-            continue;
-        }
-        paths.push(p.to_path_buf());
-    }
-
-    paths
-        .par_iter()
-        .filter_map(|p| {
-            let meta = fs::metadata(p).ok()?;
-            if meta.len() > 512 * 1024 {
-                return None;
-            }
-            let content = fs::read_to_string(p).ok()?;
-            let rel_path = p
-                .strip_prefix(root)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            Some(ScannedFile {
-                workspace: ws.name.clone(),
-                rel_path,
-                lang: lang_from_path(p),
-                content,
-            })
-        })
-        .collect()
+    let stamps = collect_workspace_file_stamps(root, ws);
+    stamps.par_iter().filter_map(read_scanned_file).collect()
 }
 
 pub fn collect_all_files(root: &Path, cfg: &CodeguardConfig) -> Vec<ScannedFile> {
