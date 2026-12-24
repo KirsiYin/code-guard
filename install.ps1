@@ -1,4 +1,4 @@
-# CodeGuard — 1-Command Windows Prebuilt Installer (PowerShell)
+# CodeGuard - 1-Command Windows Prebuilt Installer (PowerShell)
 # Usage:
 #   irm https://raw.githubusercontent.com/KirsiYin/code-guard/main/install.ps1 | iex
 #

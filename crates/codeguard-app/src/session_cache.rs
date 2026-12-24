@@ -20,6 +20,7 @@ struct FileIndexEntry {
     modified_ns: u128,
     exported_symbols: Vec<SymbolInfo>,
     constant_defs: Vec<ConstantDef>,
+    readable: bool,
 }
 
 /// Compute CPU-friendly Rayon worker count:
@@ -188,8 +189,16 @@ impl WorkspaceSession {
             return true;
         }
 
-        self.apply_incremental_delta(&changed, &deleted, cfg);
-        self.rebuild_indexes_from_entries(stamps.len(), changed.len(), keep_files, sig);
+        let (reparsed, index_dirty) = self.apply_incremental_delta(&changed, &deleted, cfg);
+        let total_readable = self.file_entries.values().filter(|e| e.readable).count();
+        if !index_dirty {
+            self.total_files = total_readable;
+            self.last_git_sig = sig.to_string();
+            self.last_refresh = Some(Instant::now());
+            self.last_refresh_reparsed = 0;
+            return true;
+        }
+        self.rebuild_indexes_from_entries(total_readable, reparsed, keep_files, sig);
         true
     }
 
@@ -198,10 +207,13 @@ impl WorkspaceSession {
         changed: &[&FileStamp],
         deleted: &[String],
         cfg: &CodeguardConfig,
-    ) {
+    ) -> (usize, bool) {
         let had_cached_files = !self.files.is_empty();
+        let mut index_dirty = false;
         for del in deleted {
-            self.file_entries.remove(del);
+            if self.file_entries.remove(del).is_some_and(|e| e.readable) {
+                index_dirty = true;
+            }
         }
         if had_cached_files && !deleted.is_empty() {
             let del_set: HashSet<&str> = deleted.iter().map(String::as_str).collect();
@@ -209,29 +221,26 @@ impl WorkspaceSession {
                 .retain(|f| !del_set.contains(f.rel_path.as_str()));
         }
 
-        let scanned_changed: Vec<(FileStamp, ScannedFile)> = if changed.len() <= 2 {
-            changed
-                .iter()
-                .filter_map(|s| read_scanned_file(s).map(|sf| ((*s).clone(), sf)))
-                .collect()
-        } else {
-            changed
-                .par_iter()
-                .filter_map(|s| read_scanned_file(s).map(|sf| ((*s).clone(), sf)))
-                .collect()
-        };
+        let read_results = read_changed_stamps(changed);
+        let mut scanned_changed = Vec::new();
+        for (st, maybe_sf) in read_results {
+            match maybe_sf {
+                Some(sf) => scanned_changed.push((st, sf)),
+                None => {
+                    if self.record_unreadable_entry(st, had_cached_files) {
+                        index_dirty = true;
+                    }
+                }
+            }
+        }
 
-        let const_extractor = ConstantDefExtractor::new(&cfg.constants);
-        let parsed_updates: Vec<(FileStamp, ScannedFile, Vec<SymbolInfo>, Vec<ConstantDef>)> =
-            scanned_changed
-                .into_par_iter()
-                .map(|(st, sf)| {
-                    let ast = analyze_file_ast(&sf);
-                    let defs = const_extractor.extract(&sf);
-                    (st, sf, ast.exported_symbols, defs)
-                })
-                .collect();
+        let reparsed_count = scanned_changed.len();
+        if reparsed_count == 0 {
+            return (0, index_dirty);
+        }
+        index_dirty = true;
 
+        let parsed_updates = parse_changed_files(scanned_changed, cfg);
         for (st, sf, mut syms, defs) in parsed_updates {
             if let Some(prev) = self.file_entries.get(&st.rel_path) {
                 let prev_usage: HashMap<&str, usize> = prev
@@ -252,6 +261,7 @@ impl WorkspaceSession {
                     modified_ns: st.modified_ns,
                     exported_symbols: syms,
                     constant_defs: defs,
+                    readable: true,
                 },
             );
             if had_cached_files {
@@ -262,6 +272,28 @@ impl WorkspaceSession {
                 }
             }
         }
+        (reparsed_count, index_dirty)
+    }
+
+    fn record_unreadable_entry(&mut self, st: FileStamp, had_cached_files: bool) -> bool {
+        let was_readable = self
+            .file_entries
+            .get(&st.rel_path)
+            .is_some_and(|e| e.readable);
+        if was_readable && had_cached_files {
+            self.files.retain(|f| f.rel_path != st.rel_path);
+        }
+        self.file_entries.insert(
+            st.rel_path,
+            FileIndexEntry {
+                len: st.len,
+                modified_ns: st.modified_ns,
+                exported_symbols: Vec::new(),
+                constant_defs: Vec::new(),
+                readable: false,
+            },
+        );
+        was_readable
     }
 
     fn rebuild_indexes_from_entries(
@@ -324,7 +356,7 @@ impl WorkspaceSession {
             .map(|f| (f.rel_path.clone(), const_extractor.extract(f)))
             .collect();
         let mut all_defs = Vec::new();
-        let mut entries = HashMap::with_capacity(files.len());
+        let mut entries = HashMap::with_capacity(stamps.len());
         for (rel, defs) in per_file_defs {
             all_defs.extend(defs.iter().cloned());
             let (len, modified_ns) = stamp_by_path.get(rel.as_str()).copied().unwrap_or((0, 0));
@@ -336,8 +368,22 @@ impl WorkspaceSession {
                     modified_ns,
                     exported_symbols,
                     constant_defs: defs,
+                    readable: true,
                 },
             );
+        }
+        // Record unreadable / non-UTF-8 source stamps so future incremental refreshes do not
+        // repeatedly classify them as newly changed files.
+        for st in stamps {
+            entries
+                .entry(st.rel_path.clone())
+                .or_insert_with(|| FileIndexEntry {
+                    len: st.len,
+                    modified_ns: st.modified_ns,
+                    exported_symbols: Vec::new(),
+                    constant_defs: Vec::new(),
+                    readable: false,
+                });
         }
 
         let cidx = ConstantIndex::build_from_defs(all_defs);
@@ -393,5 +439,36 @@ impl WorkspaceSession {
         self.const_index = None;
         self.last_refresh_reparsed = 0;
         self.sent_context_hashes.clear();
+    }
+}
+
+fn read_changed_stamps(changed: &[&FileStamp]) -> Vec<(FileStamp, Option<ScannedFile>)> {
+    if changed.len() <= 2 {
+        changed
+            .iter()
+            .map(|s| ((*s).clone(), read_scanned_file(s)))
+            .collect()
+    } else {
+        changed
+            .par_iter()
+            .map(|s| ((*s).clone(), read_scanned_file(s)))
+            .collect()
+    }
+}
+
+fn parse_changed_files(
+    scanned_changed: Vec<(FileStamp, ScannedFile)>,
+    cfg: &CodeguardConfig,
+) -> Vec<(FileStamp, ScannedFile, Vec<SymbolInfo>, Vec<ConstantDef>)> {
+    let const_extractor = ConstantDefExtractor::new(&cfg.constants);
+    let parse_one = |(st, sf): (FileStamp, ScannedFile)| {
+        let ast = analyze_file_ast(&sf);
+        let defs = const_extractor.extract(&sf);
+        (st, sf, ast.exported_symbols, defs)
+    };
+    if scanned_changed.len() <= 2 {
+        scanned_changed.into_iter().map(parse_one).collect()
+    } else {
+        scanned_changed.into_par_iter().map(parse_one).collect()
     }
 }

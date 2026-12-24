@@ -35,8 +35,12 @@ impl ConstantDefExtractor {
         }
     }
 
+    pub fn is_candidate_path(&self, rel_path: &str) -> bool {
+        !should_skip_constant_def_file(rel_path, self.extra_excl.as_ref())
+    }
+
     pub fn extract(&self, file: &ScannedFile) -> Vec<ConstantDef> {
-        if should_skip_constant_def_file(&file.rel_path, self.extra_excl.as_ref()) {
+        if !self.is_candidate_path(&file.rel_path) {
             return Vec::new();
         }
         extract_constant_defs_fast(file, &self.ignored)
@@ -1292,5 +1296,17 @@ export function isReady(status: string) {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].rule_id, "ast.known-constant-literal");
         assert!(issues[0].message.contains("OrderStatus.PendingApproval"));
+    }
+
+    #[test]
+    fn constant_def_extractor_filters_non_candidate_paths_before_disk_read() {
+        let mut cfg = ConstantsConfig::enabled_default();
+        cfg.exclude_paths = vec!["**/generated/**".into()];
+        let extractor = ConstantDefExtractor::new(&cfg);
+
+        assert!(extractor.is_candidate_path("src/Constants/StatusCodes.cs"));
+        assert!(!extractor.is_candidate_path("src/tests/StatusCodes.spec.ts"));
+        assert!(!extractor.is_candidate_path("src/generated/Schema.cs"));
+        assert!(!extractor.is_candidate_path("src/locales/vi.ts"));
     }
 }

@@ -118,40 +118,54 @@ fn noop_hook_ok(client: HookClient) -> Result<i32> {
     Ok(0)
 }
 
+fn format_antigravity_violation_lines(
+    issues: &[&codeguard_domain::models::Issue],
+    max_lines: usize,
+    include_file: bool,
+    overflow_label: &str,
+) -> String {
+    let shown: Vec<String> = issues
+        .iter()
+        .take(max_lines)
+        .map(|i| {
+            let loc = if include_file {
+                format!("`{}:{}`", i.file, i.line)
+            } else {
+                format!("line {}", i.line)
+            };
+            let hint = i
+                .reuse_hint
+                .as_ref()
+                .map(|h| format!(" (Fix: {h})"))
+                .unwrap_or_default();
+            format!(
+                "- [{}] `{}` {loc}: {}{hint}",
+                i.severity.to_string().to_uppercase(),
+                i.rule_id,
+                i.message,
+            )
+        })
+        .collect();
+    let overflow = if issues.len() > max_lines {
+        format!(
+            "\n... and {} more {overflow_label}",
+            issues.len() - max_lines
+        )
+    } else {
+        String::new()
+    };
+    format!("{}{overflow}", shown.join("\n"))
+}
+
 fn format_post_edit_notice(
     file: &str,
     actionable: &[&codeguard_domain::models::Issue],
     max_lines: usize,
 ) -> String {
-    let shown: Vec<String> = actionable
-        .iter()
-        .take(max_lines)
-        .map(|i| {
-            format!(
-                "- [{}] `{}` line {}: {} {}",
-                i.severity.to_string().to_uppercase(),
-                i.rule_id,
-                i.line,
-                i.message,
-                i.reuse_hint
-                    .as_ref()
-                    .map(|h| format!("(Fix: {h})"))
-                    .unwrap_or_default()
-            )
-        })
-        .collect();
-    let overflow = if actionable.len() > max_lines {
-        format!(
-            "\n... and {} more violation(s)",
-            actionable.len() - max_lines
-        )
-    } else {
-        String::new()
-    };
+    let body = format_antigravity_violation_lines(actionable, max_lines, false, "violation(s)");
     format!(
-        "File `{file}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{}{overflow}",
+        "File `{file}` failed CodeGuard ({} new issue(s)). Fix the code (no disable comments); each item names the fix:\n{body}",
         actionable.len(),
-        shown.join("\n"),
     )
 }
 
@@ -278,38 +292,14 @@ fn emit_antigravity_post_command(
         println!("{{}}");
         return Ok(0);
     }
-    let lines: Vec<String> = blocking
-        .iter()
-        .take(max_lines)
-        .map(|i| {
-            format!(
-                "- [{}] `{}` `{}:{}`: {} {}",
-                i.severity.to_string().to_uppercase(),
-                i.rule_id,
-                i.file,
-                i.line,
-                i.message,
-                i.reuse_hint
-                    .as_ref()
-                    .map(|h| format!("(Fix: {h})"))
-                    .unwrap_or_default()
-            )
-        })
-        .collect();
-    let overflow = if blocking.len() > max_lines {
-        format!(
-            "\n... and {} more blocking violation(s)",
-            blocking.len() - max_lines
-        )
-    } else {
-        String::new()
-    };
+    let blocking_files: std::collections::HashSet<&str> =
+        blocking.iter().map(|i| i.file.as_str()).collect();
+    let body =
+        format_antigravity_violation_lines(&blocking, max_lines, true, "blocking violation(s)");
     let notice = format!(
-        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{}{}",
-        res.failed_files.len(),
+        "Command modified {} file(s) with {} blocking CodeGuard issue(s). Fix the code (no disable comments):\n{body}",
+        blocking_files.len(),
         blocking.len(),
-        lines.join("\n"),
-        overflow
     );
     println!("{}", json!({ "overwriteResult": notice }));
     Ok(0)

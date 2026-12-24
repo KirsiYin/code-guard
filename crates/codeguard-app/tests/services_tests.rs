@@ -1245,3 +1245,60 @@ fn v0142_review_regressions_non_ws_diff_monorepo_siblings_and_stop_stale_baselin
         "check_changed_stop must respect deadcode.enabled=false"
     );
 }
+
+#[test]
+fn v0145_review_session_cache_tracks_non_utf8_files_incrementally() {
+    let repo = TempRepo::new("non_utf8_cache");
+    let r = repo.path();
+    seed_sample_repo(r);
+
+    // Seed >50 non-UTF-8 source files (e.g. Shift-JIS `.cs`) to exceed MAX_INCREMENTAL_FILES (50)
+    fs::create_dir_all(r.join("src/Legacy")).unwrap();
+    let shift_jis_bytes: &[u8] = &[0x2f, 0x2f, 0x20, 0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x0a];
+    for idx in 0..55 {
+        fs::write(
+            r.join(format!("src/Legacy/LegacyForm{idx:02}.cs")),
+            shift_jis_bytes,
+        )
+        .unwrap();
+    }
+
+    GovernanceService::init(r, false, false, &[], false).unwrap();
+    let cfg = GovernanceService::load_config(r).unwrap();
+    let mut session = WorkspaceSession::new();
+
+    // 1. Cold rebuild must count only the 3 readable UTF-8 `.cs` files
+    session.ensure_fresh(r, &cfg);
+    assert_eq!(session.total_files, 3);
+    assert_eq!(session.last_refresh_reparsed_files(), 3);
+
+    // 2. Non-source edit (`README.md`) changes git signature -> 0 source files reparsed,
+    // incremental refresh stays active instead of falling back to full_rebuild
+    fs::write(r.join("README.md"), "# touched\n").unwrap();
+    session.reset_refresh_debounce();
+    session.ensure_fresh(r, &cfg);
+    assert_eq!(session.total_files, 3);
+    assert_eq!(session.last_refresh_reparsed_files(), 0);
+
+    // 3. Editing 1 readable source file reparses only that 1 file
+    fs::write(
+        r.join("src/Api/Controllers/AuthController.cs"),
+        "using Microsoft.AspNetCore.Mvc;\nnamespace Demo.Api.Controllers;\n[ApiController]\npublic class AuthController {\n    public string Login() => \"ok2\";\n    public string Logout() => \"bye\";\n}\n",
+    )
+    .unwrap();
+    session.reset_refresh_debounce();
+    session.ensure_fresh(r, &cfg);
+    assert_eq!(session.total_files, 3);
+    assert_eq!(session.last_refresh_reparsed_files(), 1);
+
+    // 4. Turning a previously readable UTF-8 file into non-UTF-8 updates total_files cleanly
+    fs::write(
+        r.join("src/Api/Controllers/AuthController.cs"),
+        shift_jis_bytes,
+    )
+    .unwrap();
+    session.reset_refresh_debounce();
+    session.ensure_fresh(r, &cfg);
+    assert_eq!(session.total_files, 2);
+    assert_eq!(session.last_refresh_reparsed_files(), 0);
+}

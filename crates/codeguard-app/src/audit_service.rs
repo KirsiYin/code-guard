@@ -1166,6 +1166,7 @@ fn build_streaming_constant_index(
     let extractor = ConstantDefExtractor::new(cfg);
     let defs: Vec<_> = stamps
         .par_iter()
+        .filter(|st| extractor.is_candidate_path(&st.rel_path))
         .filter_map(read_scanned_file)
         .flat_map(|f| extractor.extract(&f))
         .collect();
@@ -1315,7 +1316,7 @@ fn process_single_pass_stamp(
                 owned_sf = sf;
                 &owned_sf
             }
-            None => return (Some(stub()), Vec::new(), None, None, None),
+            None => return (None, Vec::new(), None, None, None),
         }
     };
 
@@ -1580,7 +1581,15 @@ fn finalize_duplicate_phase(
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
     duplicate_items: Vec<(usize, FileDuplicateData)>,
 ) -> (Vec<codeguard_domain::models::DuplicateGroup>, Vec<Issue>) {
-    let read_preview = |p: &PathBuf| std::fs::read_to_string(p).ok();
+    let preview_cache: std::cell::RefCell<HashMap<PathBuf, Option<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+    let read_preview = |p: &PathBuf| {
+        let mut cache = preview_cache.borrow_mut();
+        cache
+            .entry(p.clone())
+            .or_insert_with(|| std::fs::read_to_string(p).ok())
+            .clone()
+    };
     let (mut duplicates, dup_issues) = if opts.workspace_filter.is_none()
         && cfg.workspaces.len() > 1
         && has_workspace_duplicate_overrides(cfg, tool_policies)

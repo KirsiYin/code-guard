@@ -47,6 +47,8 @@ struct CodeToken {
 /// Compact 24-byte Copy window hit (full 128-bit hash in 8-byte aligned halves + packed 64-bit loc).
 /// Bit layout of `packed_loc`: file_idx(18, max 262k files) | start_line(18, max 262k lines) |
 /// line_span(10, max 1023 lines/window) | start_tok(18, max 262k tokens in 512KB file).
+const MAX_WINDOW_FILE_IDX: u32 = 0x3_ffff;
+
 #[derive(Debug, Clone, Copy)]
 struct WindowHit {
     hash_hi: u64,
@@ -195,14 +197,18 @@ pub fn extract_file_duplicate_data_with_parsed(
     }
     let min_tokens = cfg.min_tokens.max(15);
     let mode = CloneMode::from_str(&cfg.mode);
-    let mut windows = extract_file_windows_with_parsed(
-        file_idx,
-        file,
-        parsed,
-        min_tokens,
-        mode,
-        cfg.skip_vue_template,
-    );
+    let mut windows = if file_idx <= MAX_WINDOW_FILE_IDX {
+        extract_file_windows_with_parsed(
+            file_idx,
+            file,
+            parsed,
+            min_tokens,
+            mode,
+            cfg.skip_vue_template,
+        )
+    } else {
+        Vec::new()
+    };
     windows.shrink_to_fit();
     let tiny_helpers = if cfg.check_duplicate_helpers {
         extract_tiny_helpers_with_parsed(file, parsed)
