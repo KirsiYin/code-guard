@@ -1,7 +1,7 @@
-use crate::ast::{FileAstAnalysis, analyze_file_ast};
+use crate::ast::{FileAstAnalysis, analyze_file_ast, ident_hash};
 use codeguard_domain::models::{ScannedFile, SymbolInfo};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct SymbolIndex {
     pub symbols: Vec<SymbolInfo>,
@@ -10,27 +10,40 @@ pub struct SymbolIndex {
 
 impl SymbolIndex {
     pub fn build(files: &[ScannedFile]) -> Self {
-        let analyses: Vec<FileAstAnalysis> = files.par_iter().map(analyze_file_ast).collect();
+        let analyses: Vec<FileAstAnalysis> = files
+            .par_iter()
+            .map(|f| {
+                let mut a = analyze_file_ast(f);
+                a.compact_idents();
+                a
+            })
+            .collect();
         Self::build_from_analyses(analyses)
     }
 
     /// Build `SymbolIndex` from pre-extracted `FileAstAnalysis` entries (single-pass audit).
+    /// Only tracks identifier file sets for actual exported symbols (skipping ~99% local idents).
     pub fn build_from_analyses(analyses: Vec<FileAstAnalysis>) -> Self {
-        let mut ident_files: HashMap<&str, Vec<&str>> = HashMap::new();
+        let exported_hashes: HashSet<u64> = analyses
+            .iter()
+            .flat_map(|a| a.exported_symbols.iter().map(|s| ident_hash(&s.name)))
+            .collect();
+
+        let mut ident_files: HashMap<u64, Vec<&str>> =
+            HashMap::with_capacity(exported_hashes.len());
         for a in &analyses {
-            for ident in a.ident_counts.keys() {
-                ident_files
-                    .entry(ident.as_str())
-                    .or_default()
-                    .push(a.rel_path.as_str());
-            }
+            a.for_each_ident_hash(|h, _| {
+                if exported_hashes.contains(&h) {
+                    ident_files.entry(h).or_default().push(a.rel_path.as_str());
+                }
+            });
         }
 
         let mut symbols: Vec<SymbolInfo> = Vec::new();
         for a in &analyses {
             for sym in &a.exported_symbols {
                 let mut s = sym.clone();
-                if let Some(paths) = ident_files.get(s.name.as_str()) {
+                if let Some(paths) = ident_files.get(&ident_hash(&s.name)) {
                     s.usage_count = paths.iter().filter(|&&p| p != s.file).count();
                 }
                 symbols.push(s);

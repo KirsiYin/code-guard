@@ -15,4 +15,5 @@ pub use outline::{extract_outline, extract_outline_with_parsed, read_symbol_slic
 pub use references::{find_ast_references_in_file, find_ast_references_in_file_with_options};
 pub use symbols::{
     FileAstAnalysis, ImportBinding, LocalDecl, analyze_file_ast, analyze_file_ast_with_parsed,
+    ident_hash,
 };

@@ -7,6 +7,7 @@ use codeguard_domain::util::{GlobSet, build_globset, fingerprint, truncate_str};
 use rayon::prelude::*;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use tree_sitter::Node;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +44,106 @@ struct CodeToken {
     line: usize,
 }
 
-/// Compact 32-byte Copy window hit (zero heap String allocations per token position).
+/// Compact 24-byte Copy window hit (full 128-bit hash in 8-byte aligned halves + packed 64-bit loc).
+/// Bit layout of `packed_loc`: file_idx(18, max 262k files) | start_line(18, max 262k lines) |
+/// line_span(10, max 1023 lines/window) | start_tok(18, max 262k tokens in 512KB file).
 #[derive(Debug, Clone, Copy)]
 struct WindowHit {
-    hash: u128,
-    file_idx: u32,
-    start_tok: u32,
-    start_line: u32,
-    end_line: u32,
+    hash_hi: u64,
+    hash_lo: u64,
+    packed_loc: u64,
+}
+
+impl WindowHit {
+    #[inline]
+    fn new(
+        h1: u64,
+        h2: u64,
+        file_idx: u32,
+        start_tok: usize,
+        start_line: usize,
+        end_line: usize,
+    ) -> Self {
+        let f = (file_idx as u64).min(0x3_ffff);
+        let sl = (start_line as u64).min(0x3_ffff);
+        let span = (end_line.saturating_sub(start_line) as u64).min(0x3ff);
+        let st = (start_tok as u64).min(0x3_ffff);
+        Self {
+            hash_hi: h1,
+            hash_lo: h2,
+            packed_loc: (f << 46) | (sl << 28) | (span << 18) | st,
+        }
+    }
+
+    #[inline]
+    fn hash_pair(&self) -> (u64, u64) {
+        (self.hash_hi, self.hash_lo)
+    }
+
+    #[inline]
+    fn file_idx(&self) -> usize {
+        ((self.packed_loc >> 46) & 0x3_ffff) as usize
+    }
+
+    #[inline]
+    fn start_line(&self) -> usize {
+        ((self.packed_loc >> 28) & 0x3_ffff) as usize
+    }
+
+    #[inline]
+    fn end_line(&self) -> usize {
+        self.start_line() + (((self.packed_loc >> 18) & 0x3ff) as usize)
+    }
+
+    #[inline]
+    fn start_tok(&self) -> u32 {
+        (self.packed_loc & 0x3_ffff) as u32
+    }
+
+    fn hash_hex(&self) -> String {
+        format!("{:016x}{:016x}", self.hash_hi, self.hash_lo)
+    }
+}
+
+/// Lightweight file metadata for zero-content-retention duplicate finalization (reads only matched preview lines).
+pub struct DuplicateFileMeta {
+    pub workspace: String,
+    pub rel_path: String,
+    pub abs_path: PathBuf,
+}
+
+enum PreviewFile<'a> {
+    InMemory(&'a ScannedFile),
+    OnDisk(&'a DuplicateFileMeta),
+}
+
+impl<'a> PreviewFile<'a> {
+    fn workspace(&self) -> &str {
+        match self {
+            Self::InMemory(f) => &f.workspace,
+            Self::OnDisk(m) => &m.workspace,
+        }
+    }
+
+    fn rel_path(&self) -> &str {
+        match self {
+            Self::InMemory(f) => &f.rel_path,
+            Self::OnDisk(m) => &m.rel_path,
+        }
+    }
+
+    fn preview_line(
+        &self,
+        start_line: usize,
+        read_file: &dyn Fn(&PathBuf) -> Option<String>,
+    ) -> String {
+        match self {
+            Self::InMemory(f) => extract_preview_from_str(&f.content, start_line),
+            Self::OnDisk(m) => read_file(&m.abs_path)
+                .map(|c| extract_preview_from_str(&c, start_line))
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// Precompiled path filter for duplicate candidate files (shared across single-pass audit).
@@ -66,11 +159,15 @@ impl DuplicateFilter {
     }
 
     pub fn is_candidate(&self, file: &ScannedFile) -> bool {
-        if is_non_prod_duplicate_path(&file.rel_path) {
+        self.is_candidate_path(&file.rel_path)
+    }
+
+    pub fn is_candidate_path(&self, rel_path: &str) -> bool {
+        if is_non_prod_duplicate_path(rel_path) {
             return false;
         }
         if let Some(ref ex) = self.exclude_set
-            && ex.is_match(&file.rel_path)
+            && ex.is_match(rel_path)
         {
             return false;
         }
@@ -98,7 +195,7 @@ pub fn extract_file_duplicate_data_with_parsed(
     }
     let min_tokens = cfg.min_tokens.max(15);
     let mode = CloneMode::from_str(&cfg.mode);
-    let windows = extract_file_windows_with_parsed(
+    let mut windows = extract_file_windows_with_parsed(
         file_idx,
         file,
         parsed,
@@ -106,6 +203,7 @@ pub fn extract_file_duplicate_data_with_parsed(
         mode,
         cfg.skip_vue_template,
     );
+    windows.shrink_to_fit();
     let tiny_helpers = if cfg.check_duplicate_helpers {
         extract_tiny_helpers_with_parsed(file, parsed)
     } else {
@@ -117,30 +215,60 @@ pub fn extract_file_duplicate_data_with_parsed(
     }
 }
 
+/// Finalize duplicate groups & issues from pre-extracted per-file payloads using lightweight
+/// on-disk metadata + a caller-supplied file reader (keeps `codeguard-engines` 100% I/O-free).
+pub fn detect_duplicates_from_extracted_meta(
+    all_files: &[DuplicateFileMeta],
+    extracted: Vec<FileDuplicateData>,
+    cfg: &DuplicateConfig,
+    opts: &AuditOptions,
+    read_file: &dyn Fn(&PathBuf) -> Option<String>,
+) -> (Vec<DuplicateGroup>, Vec<Issue>) {
+    let refs: Vec<PreviewFile<'_>> = all_files.iter().map(PreviewFile::OnDisk).collect();
+    finalize_extracted_duplicates(&refs, extracted, cfg, opts, read_file)
+}
+
 /// Finalize duplicate groups & issues from pre-extracted per-file payloads whose `file_idx`
 /// indexes directly into `all_files`.
-pub fn detect_duplicates_from_extracted<T: Borrow<ScannedFile> + Sync>(
+fn detect_duplicates_from_extracted<T: Borrow<ScannedFile> + Sync>(
     all_files: &[T],
     extracted: Vec<FileDuplicateData>,
     cfg: &DuplicateConfig,
     opts: &AuditOptions,
+) -> (Vec<DuplicateGroup>, Vec<Issue>) {
+    let refs: Vec<PreviewFile<'_>> = all_files
+        .iter()
+        .map(|f| PreviewFile::InMemory(f.borrow()))
+        .collect();
+    let noop_reader = |_: &PathBuf| None;
+    finalize_extracted_duplicates(&refs, extracted, cfg, opts, &noop_reader)
+}
+
+fn finalize_extracted_duplicates(
+    file_refs: &[PreviewFile<'_>],
+    extracted: Vec<FileDuplicateData>,
+    cfg: &DuplicateConfig,
+    opts: &AuditOptions,
+    read_file: &dyn Fn(&PathBuf) -> Option<String>,
 ) -> (Vec<DuplicateGroup>, Vec<Issue>) {
     if !cfg.enabled {
         return (Vec::new(), Vec::new());
     }
     let min_lines = cfg.min_lines.max(4);
     let min_tokens = cfg.min_tokens.max(15);
-    let file_refs: Vec<&ScannedFile> = all_files.iter().map(Borrow::borrow).collect();
 
-    let mut hits = Vec::new();
-    let mut helper_defs = Vec::new();
-    for item in extracted {
-        hits.extend(item.windows);
-        helper_defs.extend(item.tiny_helpers);
+    let total_hits: usize = extracted.iter().map(|d| d.windows.len()).sum();
+    let total_helpers: usize = extracted.iter().map(|d| d.tiny_helpers.len()).sum();
+    let mut hits = Vec::with_capacity(total_hits);
+    let mut helper_defs = Vec::with_capacity(total_helpers);
+    for mut item in extracted {
+        hits.append(&mut item.windows);
+        helper_defs.append(&mut item.tiny_helpers);
     }
 
     let raw_groups = group_duplicate_windows(hits, min_tokens);
-    let (groups, mut issues) = build_expanded_reports(raw_groups, &file_refs, min_lines, opts);
+    let (groups, mut issues) =
+        build_expanded_reports(raw_groups, file_refs, min_lines, opts, read_file);
     if cfg.check_duplicate_helpers && !helper_defs.is_empty() {
         issues.extend(finalize_duplicate_helpers(helper_defs, opts));
     }
@@ -350,14 +478,14 @@ fn extract_file_windows_with_parsed(
             h1 = mix64(h1, v);
             h2 = mix64(h2.rotate_left(7), v ^ 0x5555_aaaa_5555_aaaa);
         }
-        let hash = ((h1 as u128) << 64) | (h2 as u128);
-        out.push(WindowHit {
-            hash,
+        out.push(WindowHit::new(
+            h1,
+            h2,
             file_idx,
-            start_tok: i as u32,
-            start_line: pre.lines[i] as u32,
-            end_line: pre.lines[i + min_tokens - 1] as u32,
-        });
+            i,
+            pre.lines[i],
+            pre.lines[i + min_tokens - 1],
+        ));
     }
     out
 }
@@ -404,13 +532,14 @@ fn extract_rolling_windows(
         {
             continue;
         }
-        out.push(WindowHit {
-            hash: ((h1 as u128) << 64) | (h2 as u128),
+        out.push(WindowHit::new(
+            h1,
+            h2,
             file_idx,
-            start_tok: i as u32,
-            start_line: pre.lines[i] as u32,
-            end_line: pre.lines[i + w - 1] as u32,
-        });
+            i,
+            pre.lines[i],
+            pre.lines[i + w - 1],
+        ));
     }
 }
 
@@ -642,24 +771,24 @@ fn group_duplicate_windows(
     mut hits: Vec<WindowHit>,
     min_tokens: usize,
 ) -> Vec<(String, Vec<WindowHit>)> {
-    hits.par_sort_unstable_by_key(|h| h.hash);
+    hits.par_sort_unstable_by_key(WindowHit::hash_pair);
     let min_tok_u32 = min_tokens as u32;
     let mut raw_groups: Vec<(String, Vec<WindowHit>)> = Vec::new();
-    for chunk in hits.chunk_by(|a, b| a.hash == b.hash) {
+    for chunk in hits.chunk_by(|a, b| a.hash_pair() == b.hash_pair()) {
         if chunk.len() < 2 {
             continue;
         }
-        let first_file = chunk[0].file_idx;
-        let has_multi_files = chunk.iter().any(|h| h.file_idx != first_file);
+        let first_file = chunk[0].file_idx();
+        let has_multi_files = chunk.iter().any(|h| h.file_idx() != first_file);
         let is_dup = if has_multi_files {
             true
         } else {
-            let min_t = chunk.iter().map(|h| h.start_tok).min().unwrap_or(0);
-            let max_t = chunk.iter().map(|h| h.start_tok).max().unwrap_or(0);
+            let min_t = chunk.iter().map(WindowHit::start_tok).min().unwrap_or(0);
+            let max_t = chunk.iter().map(WindowHit::start_tok).max().unwrap_or(0);
             max_t >= min_t.saturating_add(min_tok_u32)
         };
         if is_dup {
-            raw_groups.push((format!("{:032x}", chunk[0].hash), chunk.to_vec()));
+            raw_groups.push((chunk[0].hash_hex(), chunk.to_vec()));
         }
     }
     raw_groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
@@ -669,7 +798,8 @@ fn group_duplicate_windows(
 struct MergedClone {
     hash: String,
     workspace: String,
-    preview: String,
+    primary_file_idx: usize,
+    preview_start_line: usize,
     locations: Vec<DuplicateLocation>,
 }
 
@@ -693,8 +823,8 @@ fn merge_location_lists(dst: &mut [DuplicateLocation], src: &[DuplicateLocation]
     }
 }
 
-fn extract_preview_line(file: &ScannedFile, start_line: usize) -> String {
-    file.content
+fn extract_preview_from_str(content: &str, start_line: usize) -> String {
+    content
         .lines()
         .nth(start_line.saturating_sub(1))
         .map(|l| truncate_str(l.trim(), 95))
@@ -703,34 +833,37 @@ fn extract_preview_line(file: &ScannedFile, start_line: usize) -> String {
 
 fn normalize_group_locations(
     mut list: Vec<WindowHit>,
-    target_files: &[&ScannedFile],
-) -> Option<(String, String, Vec<DuplicateLocation>)> {
+    target_files: &[PreviewFile<'_>],
+) -> Option<(String, usize, usize, Vec<DuplicateLocation>)> {
     list.sort_by(|a, b| {
-        let fa = &target_files[a.file_idx as usize].rel_path;
-        let fb = &target_files[b.file_idx as usize].rel_path;
-        fa.cmp(fb).then_with(|| a.start_line.cmp(&b.start_line))
+        let fa = target_files[a.file_idx()].rel_path();
+        let fb = target_files[b.file_idx()].rel_path();
+        fa.cmp(fb).then_with(|| a.start_line().cmp(&b.start_line()))
     });
     let mut locs: Vec<DuplicateLocation> = Vec::new();
     let mut primary_ws = String::new();
-    let mut preview = String::new();
+    let mut primary_file_idx = 0usize;
+    let mut preview_start_line = 0usize;
 
     for h in list {
-        let sf = target_files[h.file_idx as usize];
-        let start_line = h.start_line as usize;
-        let end_line = h.end_line as usize;
+        let f_idx = h.file_idx();
+        let sf = &target_files[f_idx];
+        let start_line = h.start_line();
+        let end_line = h.end_line();
         if let Some(last) = locs.last_mut()
-            && last.file == sf.rel_path
+            && last.file == sf.rel_path()
             && start_line <= last.end_line + 1
         {
             last.end_line = last.end_line.max(end_line);
             continue;
         }
         if primary_ws.is_empty() {
-            primary_ws = sf.workspace.clone();
-            preview = extract_preview_line(sf, start_line);
+            primary_ws = sf.workspace().to_string();
+            primary_file_idx = f_idx;
+            preview_start_line = start_line;
         }
         locs.push(DuplicateLocation {
-            file: sf.rel_path.clone(),
+            file: sf.rel_path().to_string(),
             start_line,
             end_line,
         });
@@ -738,7 +871,7 @@ fn normalize_group_locations(
     if locs.len() < 2 {
         return None;
     }
-    Some((primary_ws, preview, locs))
+    Some((primary_ws, primary_file_idx, preview_start_line, locs))
 }
 
 fn location_heavily_overlaps(
@@ -765,16 +898,16 @@ fn location_heavily_overlaps(
 
 fn merge_adjacent_groups(
     mut raw_groups: Vec<(String, Vec<WindowHit>)>,
-    target_files: &[&ScannedFile],
+    target_files: &[PreviewFile<'_>],
 ) -> Vec<MergedClone> {
     raw_groups.sort_by(|(_, a), (_, b)| {
         let fa = a
             .iter()
-            .map(|h| (&target_files[h.file_idx as usize].rel_path, h.start_line))
+            .map(|h| (target_files[h.file_idx()].rel_path(), h.start_line()))
             .min();
         let fb = b
             .iter()
-            .map(|h| (&target_files[h.file_idx as usize].rel_path, h.start_line))
+            .map(|h| (target_files[h.file_idx()].rel_path(), h.start_line()))
             .min();
         fa.cmp(&fb)
     });
@@ -782,7 +915,9 @@ fn merge_adjacent_groups(
     let mut merged: Vec<MergedClone> = Vec::new();
     let mut by_primary: HashMap<String, Vec<usize>> = HashMap::new();
     for (hash, list) in raw_groups {
-        let Some((ws, preview, locs)) = normalize_group_locations(list, target_files) else {
+        let Some((ws, primary_file_idx, preview_start_line, locs)) =
+            normalize_group_locations(list, target_files)
+        else {
             continue;
         };
         let primary_file = locs[0].file.clone();
@@ -800,7 +935,8 @@ fn merge_adjacent_groups(
             merged.push(MergedClone {
                 hash,
                 workspace: ws,
-                preview,
+                primary_file_idx,
+                preview_start_line,
                 locations: locs,
             });
             by_primary.entry(primary_file).or_default().push(idx);
@@ -828,9 +964,10 @@ fn merge_adjacent_groups(
 
 fn build_expanded_reports(
     raw_groups: Vec<(String, Vec<WindowHit>)>,
-    target_files: &[&ScannedFile],
+    target_files: &[PreviewFile<'_>],
     min_lines: usize,
     opts: &AuditOptions,
+    read_file: &dyn Fn(&PathBuf) -> Option<String>,
 ) -> (Vec<DuplicateGroup>, Vec<Issue>) {
     let merged = merge_adjacent_groups(raw_groups, target_files);
     let mut claimed: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
@@ -873,6 +1010,9 @@ fn build_expanded_reports(
             .collect();
         // Deterministic fingerprint anchored on sorted first location
         let fp = fingerprint("builtin.duplicate-block", &anchor.file, &item.hash);
+        // Lazy preview read: only touches disk for final surviving clone groups (~98% fewer reads).
+        let preview =
+            target_files[item.primary_file_idx].preview_line(item.preview_start_line, read_file);
 
         issues.push(Issue {
             id: format!(
@@ -890,7 +1030,7 @@ fn build_expanded_reports(
                 line_count,
                 other_files.join(", ")
             ),
-            snippet: Some(item.preview.clone()),
+            snippet: Some(preview.clone()),
             reuse_hint: Some(
                 "Extract shared helper/composable/service instead of duplicating code.".into(),
             ),
@@ -901,7 +1041,7 @@ fn build_expanded_reports(
         groups.push(DuplicateGroup {
             hash: item.hash,
             line_count,
-            preview: item.preview,
+            preview,
             locations: fresh_locs,
         });
     }
@@ -1285,6 +1425,118 @@ export function computeInvoiceAmount(cost: number, level: string) {
         assert!(
             strict_groups.is_empty(),
             "strict mode should NOT match renamed identifiers"
+        );
+    }
+
+    #[test]
+    fn window_hit_bit_packing_roundtrip_and_size() {
+        assert_eq!(std::mem::size_of::<WindowHit>(), 24);
+
+        let h = WindowHit::new(
+            0x0123_4567_89ab_cdef,
+            0xfedc_ba98_7654_3210,
+            12_345,
+            98_765,
+            4_321,
+            4_388,
+        );
+        assert_eq!(
+            h.hash_pair(),
+            (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210)
+        );
+        assert_eq!(h.hash_hex(), "0123456789abcdeffedcba9876543210");
+        assert_eq!(h.file_idx(), 12_345);
+        assert_eq!(h.start_tok(), 98_765);
+        assert_eq!(h.start_line(), 4_321);
+        assert_eq!(h.end_line(), 4_388);
+
+        // Boundary clamp check
+        let clamped = WindowHit::new(1, 2, u32::MAX, usize::MAX, 500_000, 505_000);
+        assert_eq!(clamped.file_idx(), 0x3_ffff);
+        assert_eq!(clamped.start_tok(), 0x3_ffff);
+        assert_eq!(clamped.start_line(), 0x3_ffff);
+        assert_eq!(clamped.end_line(), 0x3_ffff + 0x3ff);
+    }
+
+    #[test]
+    fn detect_duplicates_from_extracted_meta_reads_preview_lazily() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let body = r#"export function computeDiscount(price: number, tier: string) {
+  let rate = 1.0;
+  if (tier === 'GOLD') {
+    rate = 0.8;
+  } else if (tier === 'SILVER') {
+    rate = 0.92;
+  }
+  const subtotal = price * rate;
+  const total = Math.round(subtotal * 100) / 100;
+  return total > 0 ? total : 0;
+}
+"#;
+        let files = [
+            ScannedFile {
+                workspace: "fe".into(),
+                rel_path: "src/a.ts".into(),
+                lang: "ts",
+                content: body.into(),
+            },
+            ScannedFile {
+                workspace: "fe".into(),
+                rel_path: "src/b.ts".into(),
+                lang: "ts",
+                content: body.into(),
+            },
+        ];
+        let cfg = DuplicateConfig {
+            enabled: true,
+            mode: "mild".into(),
+            min_lines: 5,
+            min_tokens: 15,
+            skip_vue_template: true,
+            check_duplicate_helpers: false,
+            exclude_paths: vec![],
+        };
+        let extracted: Vec<FileDuplicateData> = files
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| {
+                let parsed = ParsedFile::parse(f);
+                extract_file_duplicate_data_with_parsed(idx as u32, f, &parsed, &cfg)
+            })
+            .collect();
+        let metas: Vec<DuplicateFileMeta> = files
+            .iter()
+            .map(|f| DuplicateFileMeta {
+                workspace: f.workspace.clone(),
+                rel_path: f.rel_path.clone(),
+                abs_path: PathBuf::from(&f.rel_path),
+            })
+            .collect();
+
+        let read_calls = AtomicUsize::new(0);
+        let reader = |p: &PathBuf| -> Option<String> {
+            read_calls.fetch_add(1, Ordering::Relaxed);
+            files
+                .iter()
+                .find(|f| f.rel_path == p.to_string_lossy())
+                .map(|f| f.content.clone())
+        };
+
+        let (groups, issues) = detect_duplicates_from_extracted_meta(
+            &metas,
+            extracted,
+            &cfg,
+            &AuditOptions::default(),
+            &reader,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(issues.len(), 1);
+        assert!(!groups[0].preview.is_empty());
+        assert_eq!(
+            read_calls.load(Ordering::Relaxed),
+            1,
+            "lazy preview must read disk exactly once per final merged group, not per raw window"
         );
     }
 }

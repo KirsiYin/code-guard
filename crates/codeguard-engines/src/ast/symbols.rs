@@ -20,6 +20,20 @@ pub struct ImportBinding {
     pub snippet: String,
 }
 
+/// Fast deterministic 64-bit FNV-1a + splitmix64 hash for compact cross-file identifier lookup.
+pub fn ident_hash(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in name.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
 #[derive(Debug, Clone)]
 pub struct FileAstAnalysis {
     pub rel_path: String,
@@ -30,8 +44,65 @@ pub struct FileAstAnalysis {
     pub imports: Vec<ImportBinding>,
     /// Identifier occurrence counts from real AST nodes (comments & strings excluded!)
     pub ident_counts: HashMap<String, usize>,
+    /// Compact sorted `(ident_hash, count)` table populated by `compact_idents()` to drop
+    /// hundreds of thousands of duplicate heap `String` keys during repo-wide audits.
+    pub ident_hashes: Vec<(u64, u32)>,
     /// Extra tokens appearing inside Vue <template> (so imports/locals used in template are not flagged)
     pub template_idents: HashSet<String>,
+}
+
+impl FileAstAnalysis {
+    /// Replace heap-heavy `HashMap<String, usize>` with a compact sorted `Vec<(u64, u32)>`
+    /// in-place (~8x smaller memory footprint, zero heap String allocations retained).
+    pub fn compact_idents(&mut self) {
+        if self.ident_counts.is_empty() {
+            return;
+        }
+        let mut pairs: Vec<(u64, u32)> = self
+            .ident_counts
+            .drain()
+            .map(|(k, v)| (ident_hash(&k), v.min(u32::MAX as usize) as u32))
+            .collect();
+        self.ident_counts = HashMap::new();
+        pairs.sort_unstable_by_key(|&(h, _)| h);
+        let mut write = 0usize;
+        for read in 0..pairs.len() {
+            let (h, c) = pairs[read];
+            if write > 0 && pairs[write - 1].0 == h {
+                pairs[write - 1].1 = pairs[write - 1].1.saturating_add(c);
+            } else {
+                pairs[write] = (h, c);
+                write += 1;
+            }
+        }
+        pairs.truncate(write);
+        pairs.shrink_to_fit();
+        self.ident_hashes = pairs;
+    }
+
+    pub fn ident_count(&self, name: &str) -> usize {
+        if !self.ident_hashes.is_empty() {
+            let h = ident_hash(name);
+            return self
+                .ident_hashes
+                .binary_search_by_key(&h, |&(k, _)| k)
+                .map(|idx| self.ident_hashes[idx].1 as usize)
+                .unwrap_or(0);
+        }
+        self.ident_counts.get(name).copied().unwrap_or(0)
+    }
+
+    pub fn for_each_ident_hash(&self, mut f: impl FnMut(u64, u32)) {
+        if !self.ident_hashes.is_empty() {
+            for &(h, c) in &self.ident_hashes {
+                f(h, c);
+            }
+        } else {
+            for (k, &v) in &self.ident_counts {
+                f(ident_hash(k), v.min(u32::MAX as usize) as u32);
+            }
+        }
+    }
 }
 
 pub fn analyze_file_ast(file: &ScannedFile) -> FileAstAnalysis {
@@ -56,6 +127,7 @@ pub fn analyze_file_ast_with_parsed(
         private_decls: Vec::new(),
         imports: Vec::new(),
         ident_counts: HashMap::new(),
+        ident_hashes: Vec::new(),
         template_idents: HashSet::new(),
     };
 
@@ -959,5 +1031,37 @@ fn truly_unused() -> i32 { 42 }
                 .unwrap_or(0),
             1
         );
+    }
+
+    #[test]
+    fn file_ast_analysis_compact_idents_preserves_counts_and_is_idempotent() {
+        let file = ScannedFile {
+            workspace: "ts".into(),
+            rel_path: "src/sample.ts".into(),
+            lang: "ts",
+            content: "export function calc(x: number) { return x + calc(x - 1); }\n".into(),
+        };
+        let mut analysis = analyze_file_ast(&file);
+        let before_calc = analysis.ident_count("calc");
+        let before_x = analysis.ident_count("x");
+        assert!(before_calc >= 2 && before_x >= 3);
+
+        let mut before_hashes = Vec::new();
+        analysis.for_each_ident_hash(|h, c| before_hashes.push((h, c)));
+        before_hashes.sort_unstable();
+
+        analysis.compact_idents();
+        assert_eq!(analysis.ident_counts.capacity(), 0);
+        assert_eq!(analysis.ident_count("calc"), before_calc);
+        assert_eq!(analysis.ident_count("x"), before_x);
+        assert_eq!(analysis.ident_count("nonexistent_ident"), 0);
+
+        let mut after_hashes = Vec::new();
+        analysis.for_each_ident_hash(|h, c| after_hashes.push((h, c)));
+        assert_eq!(after_hashes, before_hashes);
+
+        // Second call must be a safe no-op
+        analysis.compact_idents();
+        assert_eq!(analysis.ident_count("calc"), before_calc);
     }
 }

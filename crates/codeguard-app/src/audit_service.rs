@@ -9,10 +9,10 @@ use codeguard_domain::models::{
 };
 use codeguard_domain::util::{GlobSet, build_globset, is_excluded_build_path, normalize_rel_path};
 use codeguard_engines::ast::{FileAstAnalysis, analyze_file_ast_with_parsed, check_dir_fanout};
-use codeguard_engines::constants::{ConstantIndex, check_file_constants};
+use codeguard_engines::constants::{ConstantDefExtractor, ConstantIndex, check_file_constants};
 use codeguard_engines::deadcode::detect_deadcode;
 use codeguard_engines::duplicate::{
-    DuplicateFilter, FileDuplicateData, detect_duplicates_from_extracted,
+    DuplicateFileMeta, DuplicateFilter, FileDuplicateData, detect_duplicates_from_extracted_meta,
     extract_file_duplicate_data_with_parsed,
 };
 use codeguard_engines::import_graph::{
@@ -33,7 +33,8 @@ use codeguard_infra::git_client::git_changed_files;
 use codeguard_infra::rule_repo::load_custom_rules;
 use codeguard_infra::shell_runner::run_deep_checks;
 use codeguard_infra::source_loader::{
-    collect_all_files, collect_workspace_files, load_single_scanned, resolve_safe_path,
+    FileStamp, collect_all_file_stamps, collect_all_files, collect_workspace_file_stamps,
+    collect_workspace_files, load_single_scanned, read_scanned_file, resolve_safe_path,
 };
 use codeguard_infra::tool_config_loader::{
     apply_tool_policy, load_all_workspace_tool_policies, load_workspace_tool_policy_cached,
@@ -91,7 +92,7 @@ impl AuditService {
             plan.need_duplicate = false;
         }
         let affected_workspaces = resolve_affected_workspaces(cfg, opts);
-        let all_files = collect_scoped_files(
+        let stamps = collect_scoped_stamps(
             root,
             cfg,
             opts.workspace_filter,
@@ -99,32 +100,36 @@ impl AuditService {
         );
         let tool_policies = load_all_workspace_tool_policies(root, cfg);
 
-        let target_files: Vec<&ScannedFile> = all_files
-            .iter()
-            .filter(|f| file_matches_opts(f, opts))
-            .collect();
+        let (target_ws_counts, dup_metas) =
+            collect_stamp_summaries(&stamps, opts, plan.need_duplicate);
 
-        let mut pass = run_single_pass_audit(root, cfg, &all_files, opts, &plan, &tool_policies)?;
+        let mut pass = run_single_pass_audit(root, cfg, &stamps, opts, &plan, &tool_policies)?;
+        drop(stamps);
+
         let mut issues = std::mem::take(&mut pass.single_issues);
         if plan.need_single_file {
-            issues.extend(run_dir_fanout_phase(cfg, &all_files, opts, &tool_policies));
+            issues.extend(run_dir_fanout_phase(cfg, &pass.files, opts, &tool_policies));
         }
         if !opts.skip_repo_graph {
             issues.extend(finalize_graph_phase(
                 root,
                 cfg,
-                &all_files,
                 opts,
                 &plan,
                 &tool_policies,
                 &mut pass,
             ));
         }
+        // Release raw source contents, AST analyses, and import extractions BEFORE duplicate sorting
+        // so deadcode & duplicate peak memory footprints never overlap.
+        drop(pass.files);
+        drop(pass.import_extractions);
+        drop(pass.ast_analyses);
 
         let duplicates = if plan.need_duplicate {
             let (dups, dup_issues) = finalize_duplicate_phase(
                 cfg,
-                &all_files,
+                &dup_metas,
                 opts,
                 &tool_policies,
                 pass.duplicate_items,
@@ -134,6 +139,7 @@ impl AuditService {
         } else {
             Vec::new()
         };
+        drop(dup_metas);
 
         if opts.include_deep {
             let (_deep_results, deep_issues) = run_deep_checks(
@@ -149,10 +155,12 @@ impl AuditService {
             root,
             cfg,
             opts,
-            &target_files,
-            issues,
-            duplicates,
-            start.elapsed().as_millis(),
+            &target_ws_counts,
+            AuditArtifacts {
+                issues,
+                duplicates,
+                duration_ms: start.elapsed().as_millis(),
+            },
         ))
     }
 
@@ -653,14 +661,9 @@ fn compute_stale_baseline_count(
 
 fn aggregate_workspace_stats(
     cfg: &CodeguardConfig,
-    target_files: &[&ScannedFile],
+    ws_file_counts: &HashMap<String, usize>,
     issues: &[Issue],
 ) -> Vec<WorkspaceStats> {
-    let mut ws_file_counts: HashMap<String, usize> = HashMap::new();
-    for f in target_files {
-        *ws_file_counts.entry(f.workspace.clone()).or_default() += 1;
-    }
-
     let mut ws_stats = Vec::new();
     for ws in &cfg.workspaces {
         let mut by_cat: BTreeMap<String, usize> = BTreeMap::new();
@@ -697,15 +700,56 @@ fn aggregate_workspace_stats(
     ws_stats
 }
 
+struct AuditArtifacts {
+    issues: Vec<Issue>,
+    duplicates: Vec<codeguard_domain::models::DuplicateGroup>,
+    duration_ms: u128,
+}
+
+fn collect_stamp_summaries(
+    stamps: &[FileStamp],
+    opts: &AuditOptions,
+    need_duplicate: bool,
+) -> (HashMap<String, usize>, Vec<DuplicateFileMeta>) {
+    let mut target_ws_counts: HashMap<String, usize> = HashMap::new();
+    for st in stamps {
+        if matches_filter(
+            &st.workspace,
+            &st.rel_path,
+            opts.workspace_filter,
+            opts.path_filter,
+            opts.only_files,
+        ) {
+            *target_ws_counts.entry(st.workspace.clone()).or_default() += 1;
+        }
+    }
+    let dup_metas = if need_duplicate {
+        stamps
+            .iter()
+            .map(|st| DuplicateFileMeta {
+                workspace: st.workspace.clone(),
+                rel_path: st.rel_path.clone(),
+                abs_path: st.abs_path.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (target_ws_counts, dup_metas)
+}
+
 fn finalize_audit_report(
     root: &Path,
     cfg: &CodeguardConfig,
     opts: &AuditOptions,
-    target_files: &[&ScannedFile],
-    mut issues: Vec<Issue>,
-    duplicates: Vec<codeguard_domain::models::DuplicateGroup>,
-    duration_ms: u128,
+    ws_file_counts: &HashMap<String, usize>,
+    artifacts: AuditArtifacts,
 ) -> AuditReport {
+    let AuditArtifacts {
+        mut issues,
+        duplicates,
+        duration_ms,
+    } = artifacts;
     if let Some(allowed) = parse_category_filter(opts.category_filter) {
         issues.retain(|i| allowed.contains(&i.category.to_string()));
     }
@@ -722,7 +766,8 @@ fn finalize_audit_report(
             .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.line.cmp(&b.line))
     });
-    let ws_stats = aggregate_workspace_stats(cfg, target_files, &issues);
+    let total_files: usize = ws_file_counts.values().sum();
+    let ws_stats = aggregate_workspace_stats(cfg, ws_file_counts, &issues);
     let top_rules = aggregate_top_rules(&issues);
     let new_issues = issues.iter().filter(|i| !i.in_baseline).count();
     let baseline_issues = issues.iter().filter(|i| i.in_baseline).count();
@@ -730,7 +775,7 @@ fn finalize_audit_report(
         root: root.to_string_lossy().to_string(),
         mode: cfg.mode.clone(),
         duration_ms,
-        total_files: target_files.len(),
+        total_files,
         total_issues: issues.len(),
         new_issues,
         baseline_issues,
@@ -981,16 +1026,6 @@ fn matches_filter(
     true
 }
 
-fn file_matches_opts(f: &ScannedFile, opts: &AuditOptions) -> bool {
-    matches_filter(
-        &f.workspace,
-        &f.rel_path,
-        opts.workspace_filter,
-        opts.path_filter,
-        opts.only_files,
-    )
-}
-
 fn issue_matches_opts(i: &Issue, opts: &AuditOptions) -> bool {
     matches_filter(
         &i.workspace,
@@ -1097,17 +1132,17 @@ fn resolve_affected_workspaces(
     Some(set)
 }
 
-fn collect_scoped_files(
+fn collect_scoped_stamps(
     root: &Path,
     cfg: &CodeguardConfig,
     workspace_filter: Option<&str>,
     only_workspaces: Option<&HashSet<String>>,
-) -> Vec<ScannedFile> {
+) -> Vec<FileStamp> {
     if let Some(ws_f) = workspace_filter.filter(|s| !s.is_empty() && *s != "all") {
         let mut out = Vec::new();
         for ws in &cfg.workspaces {
             if ws.name.eq_ignore_ascii_case(ws_f) {
-                out.extend(collect_workspace_files(root, ws));
+                out.extend(collect_workspace_file_stamps(root, ws));
             }
         }
         return out;
@@ -1116,12 +1151,25 @@ fn collect_scoped_files(
         let mut out = Vec::new();
         for ws in &cfg.workspaces {
             if ws_set.contains(&ws.name) {
-                out.extend(collect_workspace_files(root, ws));
+                out.extend(collect_workspace_file_stamps(root, ws));
             }
         }
         return out;
     }
-    collect_all_files(root, cfg)
+    collect_all_file_stamps(root, cfg)
+}
+
+fn build_streaming_constant_index(
+    stamps: &[FileStamp],
+    cfg: &codeguard_domain::config::ConstantsConfig,
+) -> ConstantIndex {
+    let extractor = ConstantDefExtractor::new(cfg);
+    let defs: Vec<_> = stamps
+        .par_iter()
+        .filter_map(read_scanned_file)
+        .flat_map(|f| extractor.extract(&f))
+        .collect();
+    ConstantIndex::build_from_defs(defs)
 }
 
 fn resolve_single_ws_policy(
@@ -1146,6 +1194,7 @@ struct WsAuditPolicy {
 }
 
 struct SinglePassOutput {
+    files: Vec<ScannedFile>,
     single_issues: Vec<Issue>,
     import_extractions: Vec<FileImportExtraction>,
     ast_analyses: Vec<FileAstAnalysis>,
@@ -1196,13 +1245,127 @@ fn build_ws_audit_policies(
     (map, default_pol)
 }
 
-/// Unified single-pass parallel AST extraction: parses each needed source file **exactly once**
-/// and immediately drops its Tree-sitter tree before moving to the next file (keeps peak RAM flat
-/// while cutting multi-phase CPU by ~3-4x).
+struct SinglePassCtx<'a> {
+    opts: &'a AuditOptions<'a>,
+    plan: &'a CategoryPlan,
+    rules: &'a [CompiledRule],
+    const_index: Option<&'a ConstantIndex>,
+    ws_map: &'a HashMap<String, WsAuditPolicy>,
+    default_pol: &'a WsAuditPolicy,
+    preloaded: &'a [Option<ScannedFile>],
+    need_graph: bool,
+    need_ast: bool,
+    keep_content: bool,
+}
+
+type PerFilePassItem = (
+    Option<ScannedFile>,
+    Vec<Issue>,
+    Option<FileImportExtraction>,
+    Option<FileAstAnalysis>,
+    Option<(usize, FileDuplicateData)>,
+);
+
+fn process_single_pass_stamp(
+    idx: usize,
+    st: &FileStamp,
+    ctx: &SinglePassCtx<'_>,
+) -> PerFilePassItem {
+    let pol = ctx
+        .ws_map
+        .get(st.workspace.as_str())
+        .unwrap_or(ctx.default_pol);
+    let want_single = ctx.plan.need_single_file
+        && matches_filter(
+            &st.workspace,
+            &st.rel_path,
+            ctx.opts.workspace_filter,
+            ctx.opts.path_filter,
+            ctx.opts.only_files,
+        );
+    let want_dup = ctx.plan.need_duplicate
+        && pol.eff_cfg.duplicate.enabled
+        && pol.dup_filter.is_candidate_path(&st.rel_path);
+
+    let stub = || ScannedFile {
+        workspace: st.workspace.clone(),
+        rel_path: st.rel_path.clone(),
+        lang: st.lang,
+        content: String::new(),
+    };
+    if !want_single && !ctx.need_graph && !ctx.need_ast && !want_dup {
+        return (
+            if ctx.keep_content { None } else { Some(stub()) },
+            Vec::new(),
+            None,
+            None,
+            None,
+        );
+    }
+
+    let owned_sf;
+    let f_ref: &ScannedFile = if ctx.keep_content {
+        match ctx.preloaded.get(idx).and_then(|o| o.as_ref()) {
+            Some(sf) => sf,
+            None => return (None, Vec::new(), None, None, None),
+        }
+    } else {
+        match read_scanned_file(st) {
+            Some(sf) => {
+                owned_sf = sf;
+                &owned_sf
+            }
+            None => return (Some(stub()), Vec::new(), None, None, None),
+        }
+    };
+
+    let parsed = ParsedFile::parse(f_ref);
+    let single = if want_single {
+        let mut iss = analyze_single_file_with_parsed(
+            f_ref,
+            &parsed,
+            &pol.eff_cfg,
+            ctx.rules,
+            ctx.const_index,
+            ctx.opts.skip_repo_graph && pol.eff_cfg.deadcode.enabled,
+        );
+        if !pol.disabled.is_empty() {
+            iss.retain(|i| !pol.disabled.contains(&i.rule_id));
+        }
+        iss
+    } else {
+        Vec::new()
+    };
+    let imp = ctx
+        .need_graph
+        .then(|| extract_file_imports_with_parsed(f_ref, &parsed));
+    let ast = ctx.need_ast.then(|| {
+        let mut a = analyze_file_ast_with_parsed(f_ref, &parsed);
+        a.compact_idents();
+        a
+    });
+    let dup = want_dup.then(|| {
+        (
+            idx,
+            extract_file_duplicate_data_with_parsed(
+                idx as u32,
+                f_ref,
+                &parsed,
+                &pol.eff_cfg.duplicate,
+            ),
+        )
+    });
+    let out_file = (!ctx.keep_content).then(stub);
+    (out_file, single, imp, ast, dup)
+}
+
+/// Unified single-pass parallel AST extraction: streams files from `FileStamp`s, parses each
+/// needed source file **exactly once**, compacts `FileAstAnalysis` idents immediately, and only
+/// retains raw file contents when `deadcode` genuinely requires cross-file text lookups.
 fn run_single_pass_audit(
     root: &Path,
     cfg: &CodeguardConfig,
-    all_files: &[ScannedFile],
+    stamps: &[FileStamp],
     opts: &AuditOptions,
     plan: &CategoryPlan,
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
@@ -1212,74 +1375,70 @@ fn run_single_pass_audit(
     } else {
         Vec::new()
     };
-    let const_index =
-        if plan.need_single_file && cfg.constants.enabled && cfg.constants.check_known_literals {
-            Some(ConstantIndex::build(all_files, &cfg.constants))
-        } else {
-            None
-        };
-
     let need_cycles =
         !opts.skip_repo_graph && plan.need_single_file && cfg.architecture.check_import_cycles;
     let need_graph = !opts.skip_repo_graph && (plan.need_deadcode || need_cycles);
     let need_ast = !opts.skip_repo_graph && plan.need_deadcode;
+    let keep_content = need_ast;
     let (ws_map, default_pol) = build_ws_audit_policies(cfg, opts, tool_policies);
 
-    let per_file: Vec<_> = all_files
+    let preloaded: Vec<Option<ScannedFile>> = if keep_content {
+        stamps.par_iter().map(read_scanned_file).collect()
+    } else {
+        Vec::new()
+    };
+    let const_index =
+        if plan.need_single_file && cfg.constants.enabled && cfg.constants.check_known_literals {
+            if keep_content {
+                let extractor = ConstantDefExtractor::new(&cfg.constants);
+                let defs: Vec<_> = preloaded
+                    .par_iter()
+                    .flatten()
+                    .flat_map(|f| extractor.extract(f))
+                    .collect();
+                Some(ConstantIndex::build_from_defs(defs))
+            } else {
+                Some(build_streaming_constant_index(stamps, &cfg.constants))
+            }
+        } else {
+            None
+        };
+
+    let ctx = SinglePassCtx {
+        opts,
+        plan,
+        rules: &rules,
+        const_index: const_index.as_ref(),
+        ws_map: &ws_map,
+        default_pol: &default_pol,
+        preloaded: &preloaded,
+        need_graph,
+        need_ast,
+        keep_content,
+    };
+    let per_file: Vec<PerFilePassItem> = stamps
         .par_iter()
         .enumerate()
-        .map(|(idx, f)| {
-            let pol = ws_map.get(f.workspace.as_str()).unwrap_or(&default_pol);
-            let want_single = plan.need_single_file && file_matches_opts(f, opts);
-            let want_dup = plan.need_duplicate
-                && pol.eff_cfg.duplicate.enabled
-                && pol.dup_filter.is_candidate(f);
-
-            if !want_single && !need_graph && !need_ast && !want_dup {
-                return (Vec::new(), None, None, None);
-            }
-
-            let parsed = ParsedFile::parse(f);
-            let single = if want_single {
-                let mut iss = analyze_single_file_with_parsed(
-                    f,
-                    &parsed,
-                    &pol.eff_cfg,
-                    &rules,
-                    const_index.as_ref(),
-                    opts.skip_repo_graph && pol.eff_cfg.deadcode.enabled,
-                );
-                if !pol.disabled.is_empty() {
-                    iss.retain(|i| !pol.disabled.contains(&i.rule_id));
-                }
-                iss
-            } else {
-                Vec::new()
-            };
-            let imp = need_graph.then(|| extract_file_imports_with_parsed(f, &parsed));
-            let ast = need_ast.then(|| analyze_file_ast_with_parsed(f, &parsed));
-            let dup = want_dup.then(|| {
-                (
-                    idx,
-                    extract_file_duplicate_data_with_parsed(
-                        idx as u32,
-                        f,
-                        &parsed,
-                        &pol.eff_cfg.duplicate,
-                    ),
-                )
-            });
-            (single, imp, ast, dup)
-        })
+        .map(|(idx, st)| process_single_pass_stamp(idx, st, &ctx))
         .collect();
+    drop(const_index);
+    drop(rules);
 
     let mut out = SinglePassOutput {
+        files: if keep_content {
+            preloaded.into_iter().flatten().collect()
+        } else {
+            Vec::with_capacity(stamps.len())
+        },
         single_issues: Vec::new(),
-        import_extractions: Vec::new(),
-        ast_analyses: Vec::new(),
-        duplicate_items: Vec::new(),
+        import_extractions: Vec::with_capacity(if need_graph { stamps.len() } else { 0 }),
+        ast_analyses: Vec::with_capacity(if need_ast { stamps.len() } else { 0 }),
+        duplicate_items: Vec::with_capacity(if plan.need_duplicate { stamps.len() } else { 0 }),
     };
-    for (s, i, a, d) in per_file {
+    for (stub_opt, s, i, a, d) in per_file {
+        if let Some(stub) = stub_opt {
+            out.files.push(stub);
+        }
         out.single_issues.extend(s);
         if let Some(imp) = i {
             out.import_extractions.push(imp);
@@ -1321,7 +1480,6 @@ fn run_dir_fanout_phase(
 fn finalize_graph_phase(
     root: &Path,
     cfg: &CodeguardConfig,
-    all_files: &[ScannedFile],
     opts: &AuditOptions,
     plan: &CategoryPlan,
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
@@ -1334,6 +1492,7 @@ fn finalize_graph_phase(
     let external_refs = harvest_external_refs(root, cfg);
     let import_extractions = std::mem::take(&mut pass.import_extractions);
     let ast_analyses = std::mem::take(&mut pass.ast_analyses);
+    let all_files = &pass.files;
     let graph = ModuleGraph::build_from_extractions(all_files, import_extractions, &external_refs);
     let mut out = Vec::new();
     if plan.need_deadcode {
@@ -1416,11 +1575,12 @@ fn has_workspace_duplicate_overrides(
 
 fn finalize_duplicate_phase(
     cfg: &CodeguardConfig,
-    all_files: &[ScannedFile],
+    dup_metas: &[DuplicateFileMeta],
     opts: &AuditOptions,
     tool_policies: &BTreeMap<String, codeguard_domain::models::InheritedToolPolicy>,
     duplicate_items: Vec<(usize, FileDuplicateData)>,
 ) -> (Vec<codeguard_domain::models::DuplicateGroup>, Vec<Issue>) {
+    let read_preview = |p: &PathBuf| std::fs::read_to_string(p).ok();
     let (mut duplicates, dup_issues) = if opts.workspace_filter.is_none()
         && cfg.workspaces.len() > 1
         && has_workspace_duplicate_overrides(cfg, tool_policies)
@@ -1428,7 +1588,7 @@ fn finalize_duplicate_phase(
         let mut by_ws: HashMap<&str, Vec<FileDuplicateData>> = HashMap::new();
         for (idx, item) in duplicate_items {
             by_ws
-                .entry(all_files[idx].workspace.as_str())
+                .entry(dup_metas[idx].workspace.as_str())
                 .or_default()
                 .push(item);
         }
@@ -1439,7 +1599,13 @@ fn finalize_duplicate_phase(
                 .get(ws_name)
                 .map(|p| apply_tool_policy(cfg, p).0.duplicate)
                 .unwrap_or_else(|| cfg.duplicate.clone());
-            let (g, i) = detect_duplicates_from_extracted(all_files, ws_items, &eff_dup, opts);
+            let (g, i) = detect_duplicates_from_extracted_meta(
+                dup_metas,
+                ws_items,
+                &eff_dup,
+                opts,
+                &read_preview,
+            );
             all_groups.extend(g);
             all_issues.extend(i);
         }
@@ -1454,7 +1620,7 @@ fn finalize_duplicate_phase(
             eff_dup = apply_tool_policy(cfg, pol).0.duplicate;
         }
         let items: Vec<FileDuplicateData> = duplicate_items.into_iter().map(|(_, d)| d).collect();
-        detect_duplicates_from_extracted(all_files, items, &eff_dup, opts)
+        detect_duplicates_from_extracted_meta(dup_metas, items, &eff_dup, opts, &read_preview)
     };
 
     if let Some(pf) = opts.path_filter {

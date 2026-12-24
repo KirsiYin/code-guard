@@ -248,13 +248,9 @@ impl ModuleGraph {
         &self,
         target_file: &str,
         sym_name: &str,
-        active_ident_files: &HashMap<&str, HashSet<&str>>,
+        ident_files: &HashSet<&str>,
         reverse_edges: &HashMap<&str, Vec<&str>>,
     ) -> bool {
-        let Some(ident_files) = active_ident_files.get(sym_name) else {
-            return false;
-        };
-
         let mut visited: HashSet<&str> = HashSet::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
         visited.insert(target_file);

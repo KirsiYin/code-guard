@@ -1,3 +1,4 @@
+use crate::ast::ident_hash;
 use crate::import_graph::ModuleGraph;
 use crate::reuse::SymbolIndex;
 use codeguard_domain::config::{DeadcodeConfig, is_test_path};
@@ -354,8 +355,9 @@ fn build_active_ident_files<'a>(
     graph: &ModuleGraph,
     reported_orphans: &HashSet<String>,
     production_only: bool,
-) -> HashMap<&'a str, HashSet<&'a str>> {
-    let mut map: HashMap<&'a str, HashSet<&'a str>> = HashMap::new();
+    target_hashes: &HashSet<u64>,
+) -> HashMap<u64, HashSet<&'a str>> {
+    let mut map: HashMap<u64, HashSet<&'a str>> = HashMap::with_capacity(target_hashes.len());
     for a in &sym_index.analyses {
         if reported_orphans.contains(&a.rel_path) {
             continue;
@@ -367,11 +369,11 @@ fn build_active_ident_files<'a>(
         if graph.barrel_files.contains(&a.rel_path) {
             continue;
         }
-        for ident in a.ident_counts.keys() {
-            map.entry(ident.as_str())
-                .or_default()
-                .insert(a.rel_path.as_str());
-        }
+        a.for_each_ident_hash(|h, _| {
+            if target_hashes.contains(&h) {
+                map.entry(h).or_default().insert(a.rel_path.as_str());
+            }
+        });
     }
     map
 }
@@ -379,16 +381,16 @@ fn build_active_ident_files<'a>(
 fn has_external_export_consumer(
     sym: &codeguard_domain::models::SymbolInfo,
     graph: &ModuleGraph,
-    active_ident_files: &HashMap<&str, HashSet<&str>>,
+    active_ident_files: &HashMap<u64, HashSet<&str>>,
     reverse_edges: &HashMap<&str, Vec<&str>>,
 ) -> bool {
-    let use_strict_edges = matches!(sym.language.as_str(), "ts" | "js" | "py");
-    if use_strict_edges {
-        return graph.has_symbol_consumer(&sym.file, &sym.name, active_ident_files, reverse_edges);
-    }
-    let Some(ident_files) = active_ident_files.get(sym.name.as_str()) else {
+    let Some(ident_files) = active_ident_files.get(&ident_hash(&sym.name)) else {
         return false;
     };
+    let use_strict_edges = matches!(sym.language.as_str(), "ts" | "js" | "py");
+    if use_strict_edges {
+        return graph.has_symbol_consumer(&sym.file, &sym.name, ident_files, reverse_edges);
+    }
     ident_files.iter().any(|&p| p != sym.file)
 }
 
@@ -405,8 +407,19 @@ fn detect_unused_exports(
         .iter()
         .map(|a| (a.rel_path.as_str(), a))
         .collect();
-    let active_ident_files =
-        build_active_ident_files(sym_index, graph, reported_orphans, cfg.production_only);
+    let target_hashes: HashSet<u64> = sym_index
+        .symbols
+        .iter()
+        .filter(|s| s.is_exported)
+        .map(|s| ident_hash(&s.name))
+        .collect();
+    let active_ident_files = build_active_ident_files(
+        sym_index,
+        graph,
+        reported_orphans,
+        cfg.production_only,
+        &target_hashes,
+    );
     let reverse_edges = graph.build_reverse_edges();
 
     let mut issues = Vec::new();
@@ -434,62 +447,60 @@ fn detect_unused_exports(
 
         let same_file_used = analysis_by_file
             .get(sym.file.as_str())
-            .map(|a| {
-                a.ident_counts.get(&sym.name).copied().unwrap_or(0) > 1
-                    || a.template_idents.contains(&sym.name)
-            })
+            .map(|a| a.ident_count(&sym.name) > 1 || a.template_idents.contains(&sym.name))
             .unwrap_or(false);
 
         if same_file_used {
             if cfg.check_unnecessary_exports && matches!(sym.language.as_str(), "ts" | "js" | "py")
             {
-                let fp = fingerprint("builtin.unnecessary-export", &sym.file, &sym.name);
-                issues.push(Issue {
-                    id: format!("builtin.unnecessary-export:{}:{}", sym.file, sym.line),
-                    rule_id: "builtin.unnecessary-export".into(),
-                    category: Category::Deadcode,
-                    severity: Severity::Info,
-                    workspace: sym.workspace.clone(),
-                    file: sym.file.clone(),
-                    line: sym.line,
-                    message: format!(
-                        "Exported {} `{}` is only used inside `{}` (0 external importers).",
-                        sym.kind, sym.name, sym.file
-                    ),
-                    snippet: Some(sym.signature.clone()),
-                    reuse_hint: Some(
-                        "Remove the `export` keyword to keep this symbol private (do not delete the symbol)."
-                            .into(),
-                    ),
-                    fingerprint: fp,
-                    in_baseline: false,
-                });
+                issues.push(make_export_deadcode_issue(sym, true));
             }
             continue;
         }
+        issues.push(make_export_deadcode_issue(sym, false));
+    }
+    issues
+}
 
-        let fp = fingerprint("builtin.unused-export", &sym.file, &sym.name);
-        issues.push(Issue {
-            id: format!("builtin.unused-export:{}:{}", sym.file, sym.line),
-            rule_id: "builtin.unused-export".into(),
-            category: Category::Deadcode,
-            severity: Severity::Warning,
-            workspace: sym.workspace.clone(),
-            file: sym.file.clone(),
-            line: sym.line,
-            message: format!(
+fn make_export_deadcode_issue(
+    sym: &codeguard_domain::models::SymbolInfo,
+    same_file_only: bool,
+) -> Issue {
+    let (rule_id, severity, message, hint) = if same_file_only {
+        (
+            "builtin.unnecessary-export",
+            Severity::Info,
+            format!(
+                "Exported {} `{}` is only used inside `{}` (0 external importers).",
+                sym.kind, sym.name, sym.file
+            ),
+            "Remove the `export` keyword to keep this symbol private (do not delete the symbol).",
+        )
+    } else {
+        (
+            "builtin.unused-export",
+            Severity::Warning,
+            format!(
                 "Exported {} `{}` has 0 production AST references across the repository.",
                 sym.kind, sym.name
             ),
-            snippet: Some(sym.signature.clone()),
-            reuse_hint: Some(
-                "Safe dead-code candidate: delete unused symbol if not invoked dynamically.".into(),
-            ),
-            fingerprint: fp,
-            in_baseline: false,
-        });
+            "Safe dead-code candidate: delete unused symbol if not invoked dynamically.",
+        )
+    };
+    Issue {
+        id: format!("{rule_id}:{}:{}", sym.file, sym.line),
+        rule_id: rule_id.into(),
+        category: Category::Deadcode,
+        severity,
+        workspace: sym.workspace.clone(),
+        file: sym.file.clone(),
+        line: sym.line,
+        message,
+        snippet: Some(sym.signature.clone()),
+        reuse_hint: Some(hint.into()),
+        fingerprint: fingerprint(rule_id, &sym.file, &sym.name),
+        in_baseline: false,
     }
-    issues
 }
 
 fn is_implicit_runtime_dep(dep: &str) -> bool {
@@ -671,18 +682,35 @@ fn detect_unused_locals_and_imports(
     reported_orphans: &HashSet<String>,
     production_only: bool,
 ) -> Vec<Issue> {
-    // Workspace-wide production identifier totals so C# `partial class` private methods can be safely verified across partial files
-    let mut ws_ident_totals: HashMap<(&str, &str), usize> = HashMap::new();
-    for a in &sym_index.analyses {
-        if reported_orphans.contains(&a.rel_path)
-            || (production_only && is_deadcode_test_path(&a.rel_path))
-        {
-            continue;
-        }
-        for (ident, &cnt) in &a.ident_counts {
-            *ws_ident_totals
-                .entry((a.workspace.as_str(), ident.as_str()))
-                .or_default() += cnt;
+    // Only tally workspace-wide totals for private decls actually inside C# `partial` files
+    // (typically 0-50 names instead of all ~550k repo identifiers).
+    let partial_decl_hashes: HashSet<u64> = sym_index
+        .analyses
+        .iter()
+        .filter(|a| {
+            a.is_csharp_partial
+                && !reported_orphans.contains(&a.rel_path)
+                && !is_deadcode_test_path(&a.rel_path)
+        })
+        .flat_map(|a| a.private_decls.iter().map(|d| ident_hash(&d.name)))
+        .collect();
+
+    let mut ws_ident_totals: HashMap<(&str, u64), usize> =
+        HashMap::with_capacity(partial_decl_hashes.len());
+    if !partial_decl_hashes.is_empty() {
+        for a in &sym_index.analyses {
+            if reported_orphans.contains(&a.rel_path)
+                || (production_only && is_deadcode_test_path(&a.rel_path))
+            {
+                continue;
+            }
+            a.for_each_ident_hash(|h, cnt| {
+                if partial_decl_hashes.contains(&h) {
+                    *ws_ident_totals
+                        .entry((a.workspace.as_str(), h))
+                        .or_default() += cnt as usize;
+                }
+            });
         }
     }
 
@@ -694,11 +722,11 @@ fn detect_unused_locals_and_imports(
         for decl in &a.private_decls {
             let count = if a.is_csharp_partial {
                 ws_ident_totals
-                    .get(&(a.workspace.as_str(), decl.name.as_str()))
+                    .get(&(a.workspace.as_str(), ident_hash(&decl.name)))
                     .copied()
                     .unwrap_or(0)
             } else {
-                a.ident_counts.get(&decl.name).copied().unwrap_or(0)
+                a.ident_count(&decl.name)
             };
             if count <= 1 && !a.template_idents.contains(&decl.name) {
                 let fp = fingerprint("ast.unused-private-fn", &a.rel_path, &decl.name);
@@ -722,7 +750,7 @@ fn detect_unused_locals_and_imports(
             }
         }
         for imp in &a.imports {
-            let count = a.ident_counts.get(&imp.name).copied().unwrap_or(0);
+            let count = a.ident_count(&imp.name);
             if count <= 1 && !a.template_idents.contains(&imp.name) {
                 let fp = fingerprint("ast.unused-import", &a.rel_path, &imp.name);
                 issues.push(Issue {
@@ -843,7 +871,7 @@ pub fn detect_unused_imports_for_file_with_parsed(
     let ast_info = crate::ast::analyze_file_ast_with_parsed(file, parsed);
     let mut issues = Vec::new();
     for imp in &ast_info.imports {
-        let count = ast_info.ident_counts.get(&imp.name).copied().unwrap_or(0);
+        let count = ast_info.ident_count(&imp.name);
         if count <= 1 && !ast_info.template_idents.contains(&imp.name) {
             let fp_hash = fingerprint("ast.unused-import", &file.rel_path, &imp.name);
             issues.push(Issue {
